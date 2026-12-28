@@ -1,0 +1,33 @@
+[package]
+name = "ops-agent"
+version = "0.2.7"
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ring.workspace = true
+base64.workspace = true
+sha2.workspace = true
+serde.workspace = true
+rustls.workspace = true
+x509-parser.workspace = true
+rcgen = { version = "0.13.2", default-features = false, features = ["ring","pem"] }
+reqwest.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+ops-agent-core.workspace = true
+ops-mqtt.workspace = true
+ops-protocol.workspace = true
+rumqttc.workspace = true
+sysinfo.workspace = true
+terminal-profile.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5.12.0", default-features = false, features = ["tokio"] }

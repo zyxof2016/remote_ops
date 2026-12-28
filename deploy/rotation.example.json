@@ -1,0 +1,18 @@
+{
+  "org_id": "org_01",
+  "device_id": "dev_11111111111111111111111111111111",
+  "change_id": "replace_pending_change_id",
+  "reference": "replace_operator_ticket_id",
+  "kind": "rotate",
+  "connections_drained": false,
+  "ca_file": "/etc/remote-ops/issuer.crt",
+  "crl_file": "/etc/remote-ops/issuer.crl",
+  "acl_file": "/etc/remote-ops/acl",
+  "active": {
+    "dev_11111111111111111111111111111111": 2
+  },
+  "revoked": [
+    {"epoch": 1, "certificate": "/srv/pki/retired/old-client.crt"}
+  ],
+  "replacement": {"epoch": 2, "certificate": "/srv/pki/issued/new-client.crt"}
+}

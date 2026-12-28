@@ -1,0 +1,37 @@
+[Unit]
+Description=Remote Ops MQTT mTLS admission and device certificate renewal
+After=remote-ops-db.service remote-ops-issuer.socket remote-ops-devices.service
+Wants=remote-ops-db.service remote-ops-issuer.socket remote-ops-devices.service
+RequiresMountsFor=/data/remote-ops
+[Service]
+User=rops-web
+Group=rops-web
+SupplementaryGroups=rops-devices
+WorkingDirectory=/data/remote-ops
+EnvironmentFile=/data/remote-ops/etc/server/edge.env
+LoadCredential=server.key:/data/remote-ops/etc/mqtt/public.key
+LoadCredential=server.crt:/data/remote-ops/etc/mqtt/public.crt
+Environment=OPS_EDGE_CERT=%d/server.crt OPS_EDGE_KEY=%d/server.key
+LoadCredential=evidence.key:/data/remote-ops/private/edge-proof.key
+Environment=OPS_EDGE_SIGNER=%d/evidence.key OPS_EDGE_PIN=/data/remote-ops/etc/edge-proof.der OPS_EDGE_LEGACY=/data/remote-ops/etc/legacy-connection
+Environment=OPS_DEVICE_CA=/data/remote-ops/etc/agent-issuer.crt
+Environment=OPS_EDGE_LISTEN=127.0.0.1:28885
+Environment=OPS_EDGE_SOCKET=/run/remote-ops-devices/mqtt.sock
+Environment=OPS_ISSUER_SOCKET=/run/remote-ops-issuer/issue.sock
+ExecStart=/data/remote-ops/current/ops-server device-edge
+Restart=on-failure
+RestartSec=4
+MemoryMax=96M
+CPUQuota=25%
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+[Install]
+WantedBy=multi-user.target

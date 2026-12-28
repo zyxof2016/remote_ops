@@ -1,0 +1,5 @@
+user ops_device_link
+topic write v1/devices/+/1/presence
+topic write v1/devices/+/1/metrics
+topic write v1/devices/+/1/events
+topic read v1/devices/+/1/receipts

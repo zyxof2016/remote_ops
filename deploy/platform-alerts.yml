@@ -1,0 +1,60 @@
+# Scrape each replica separately. Use one job per independent platform database.
+groups:
+  - name: remote-ops
+    rules:
+      - alert: RemoteOpsScrapeFailed
+        expr: up{job="remote-ops"} == 0 or absent(up{job="remote-ops"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 管理实例指标抓取失败，请检查进程、代理和抓取凭据
+      - alert: RemoteOpsDatabaseFailed
+        expr: ops_db_up{job="remote-ops"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 平台无法读取运行库，请核对连接池、查询时延和数据库状态
+      - alert: RemoteOpsIngestUnavailable
+        expr: sum(ops_mqtt_leader{job="remote-ops"}) != 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: MQTT 接入主实例数量异常，请检查租约和 Broker 订阅
+      - alert: RemoteOpsPartitionsMissing
+        expr: max(ops_partitions_missing{job="remote-ops"}) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 今天至未来七天存在缺失的指标分区，请检查分区维护任务
+      - alert: RemoteOpsRollupStale
+        expr: max(ops_rollup_days_updated_24h{job="remote-ops"}) == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 最近一天没有更新小时汇总，请检查汇总任务
+      - alert: RemoteOpsDeliveryOverdue
+        expr: max(ops_notification_due{job="remote-ops"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 持续存在到期未投递通知，请核对消费者和备用渠道
+      - alert: RemoteOpsDeliveryFailed
+        expr: max(ops_notification_failed_24h{job="remote-ops"}) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 最近一天存在失败或结果未知的投递，请核对值班人员是否收到
+      - alert: RemoteOpsPendingConfirmation
+        expr: max(ops_operations_unconfirmed{job="remote-ops"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 存在长期待核实操作，请核对现场状态和操作记录

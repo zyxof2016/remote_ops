@@ -1,0 +1,19 @@
+[package]
+name = "terminal-profile"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+acceptance-json = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[[example]]
+name = "inspect_acceptance"
+required-features = ["acceptance-json"]
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+terminal_size = "0.4.4"

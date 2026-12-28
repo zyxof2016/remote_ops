@@ -1,0 +1,847 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "设备运维 MQTT v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/presence"
+    },
+    {
+      "$ref": "#/$defs/metrics"
+    },
+    {
+      "$ref": "#/$defs/events"
+    },
+    {
+      "$ref": "#/$defs/commands"
+    },
+    {
+      "$ref": "#/$defs/results"
+    },
+    {
+      "$ref": "#/$defs/receipts"
+    }
+  ],
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "Seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "Time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,3})?Z$"
+    },
+    "Health": {
+      "type": "string",
+      "enum": [
+        "healthy",
+        "unhealthy",
+        "unknown"
+      ]
+    },
+    "Origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "identity_epoch",
+        "connect_seq",
+        "connection_id"
+      ],
+      "properties": {
+        "identity_epoch": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connect_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/Id"
+        }
+      }
+    },
+    "Service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "revision",
+        "health",
+        "checked_at"
+      ],
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "health": {
+          "$ref": "#/$defs/Health"
+        },
+        "checked_at": {
+          "$ref": "#/$defs/Time"
+        }
+      }
+    },
+    "Presence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "deployment_id",
+            "agent_version",
+            "config_version",
+            "clock_trusted",
+            "services",
+            "degraded"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "online",
+                "heartbeat"
+              ]
+            },
+            "deployment_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "agent_version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "config_version": {
+              "$ref": "#/$defs/Seq"
+            },
+            "clock_trusted": {
+              "type": "boolean"
+            },
+            "services": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Service"
+              },
+              "minItems": 0,
+              "maxItems": 32
+            },
+            "outbox": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["events", "windows", "dropped"],
+              "properties": {
+                "events": {"type":"integer","minimum":0,"maximum":4294967295},
+                "windows": {"type":"integer","minimum":0,"maximum":4294967295},
+                "dropped": {"type":"integer","minimum":0,"maximum":9007199254740991}
+              }
+            },
+            "degraded": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "offline",
+                "will"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max",
+        "mean",
+        "last"
+      ],
+      "properties": {
+        "min": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "max": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mean": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "last": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "Sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metric",
+        "dimension",
+        "period_s",
+        "slots",
+        "count",
+        "stats"
+      ],
+      "properties": {
+        "metric": {
+          "type": "string",
+          "enum": [
+            "cpu_pct",
+            "memory_pct",
+            "memory_available_bytes",
+            "disk_free_bytes",
+            "disk_free_pct",
+            "net_rx_Bps",
+            "net_tx_Bps"
+          ]
+        },
+        "dimension": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "period_s": {
+          "enum": [
+            5,
+            60
+          ]
+        },
+        "slots": {
+          "type": "string",
+          "pattern": "^([01]{6}|[01])$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        },
+        "stats": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Stats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "window_start",
+        "window_s",
+        "config_version",
+        "clock_trusted",
+        "items"
+      ],
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "window_start": {
+          "$ref": "#/$defs/Time"
+        },
+        "window_s": {
+          "enum": [
+            30,
+            60
+          ]
+        },
+        "config_version": {
+          "$ref": "#/$defs/Seq"
+        },
+        "clock_trusted": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Sample"
+          },
+          "minItems": 1,
+          "maxItems": 128
+        }
+      }
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "event_id",
+            "event_seq",
+            "occurred_at",
+            "clock_trusted",
+            "kind",
+            "service"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/Origin"
+            },
+            "event_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "event_seq": {
+              "$ref": "#/$defs/Seq"
+            },
+            "occurred_at": {
+              "$ref": "#/$defs/Time"
+            },
+            "clock_trusted": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "service_changed"
+            },
+            "service": {
+              "$ref": "#/$defs/Service"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "event_id",
+            "event_seq",
+            "occurred_at",
+            "clock_trusted",
+            "kind",
+            "first_missing",
+            "last_missing",
+            "reason"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/Origin"
+            },
+            "event_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "event_seq": {
+              "$ref": "#/$defs/Seq"
+            },
+            "occurred_at": {
+              "$ref": "#/$defs/Time"
+            },
+            "clock_trusted": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "data_gap"
+            },
+            "first_missing": {
+              "$ref": "#/$defs/Seq"
+            },
+            "last_missing": {
+              "$ref": "#/$defs/Seq"
+            },
+            "reason": {
+              "$ref": "#/$defs/Id"
+            }
+          }
+        }
+      ]
+    },
+    "Command": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command_id",
+            "target",
+            "deployment_id",
+            "expires_at",
+            "action"
+          ],
+          "properties": {
+            "command_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "target": {
+              "$ref": "#/$defs/Id"
+            },
+            "deployment_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "expires_at": {
+              "$ref": "#/$defs/Time"
+            },
+            "action": {
+              "const": "get_service_status"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command_id",
+            "target",
+            "deployment_id",
+            "expires_at",
+            "action",
+            "operation_id",
+            "approval_id"
+          ],
+          "properties": {
+            "command_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "target": {
+              "$ref": "#/$defs/Id"
+            },
+            "deployment_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "expires_at": {
+              "$ref": "#/$defs/Time"
+            },
+            "action": {
+              "const": "restart_service"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "approval_id": {
+              "$ref": "#/$defs/Id"
+            }
+          }
+        }
+      ]
+    },
+    "Result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "command_id",
+        "event_seq",
+        "occurred_at",
+        "state",
+        "health",
+        "reason_code"
+      ],
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "command_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "event_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "occurred_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "succeeded",
+            "failed",
+            "unconfirmed"
+          ]
+        },
+        "health": {
+          "$ref": "#/$defs/Health"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Id"
+        },
+        "instance_changed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Receipt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "origin_epoch", "window_id"],
+          "properties": {
+            "kind": {"const": "metrics"},
+            "origin_epoch": {"$ref": "#/$defs/Seq"},
+            "window_id": {"$ref": "#/$defs/Id"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "origin_epoch",
+            "event_id",
+            "event_seq"
+          ],
+          "properties": {
+            "kind": {
+              "const": "event"
+            },
+            "origin_epoch": {
+              "$ref": "#/$defs/Seq"
+            },
+            "event_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "event_seq": {
+              "$ref": "#/$defs/Seq"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "origin_epoch",
+            "command_id",
+            "event_seq"
+          ],
+          "properties": {
+            "kind": {
+              "const": "result"
+            },
+            "origin_epoch": {
+              "$ref": "#/$defs/Seq"
+            },
+            "command_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "event_seq": {
+              "$ref": "#/$defs/Seq"
+            }
+          }
+        }
+      ]
+    },
+    "presence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "message_id",
+        "device_id",
+        "identity_epoch",
+        "connect_seq",
+        "connection_id",
+        "sent_at",
+        "stream_seq",
+        "body"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "presence"
+        },
+        "message_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "identity_epoch": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connect_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "stream_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "body": {
+          "$ref": "#/$defs/Presence"
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "message_id",
+        "device_id",
+        "identity_epoch",
+        "connect_seq",
+        "connection_id",
+        "sent_at",
+        "stream_seq",
+        "historical",
+        "body"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "metrics"
+        },
+        "message_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "identity_epoch": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connect_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "stream_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "historical": {
+          "type": "boolean"
+        },
+        "body": {
+          "$ref": "#/$defs/Window"
+        }
+      }
+    },
+    "events": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "message_id",
+        "device_id",
+        "identity_epoch",
+        "connect_seq",
+        "connection_id",
+        "sent_at",
+        "stream_seq",
+        "historical",
+        "body"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "events"
+        },
+        "message_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "identity_epoch": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connect_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "stream_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "historical": {
+          "type": "boolean"
+        },
+        "body": {
+          "$ref": "#/$defs/Event"
+        }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "message_id",
+        "device_id",
+        "identity_epoch",
+        "connect_seq",
+        "connection_id",
+        "sent_at",
+        "body"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "commands"
+        },
+        "message_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "identity_epoch": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connect_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "body": {
+          "$ref": "#/$defs/Command"
+        }
+      }
+    },
+    "results": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "message_id",
+        "device_id",
+        "identity_epoch",
+        "connect_seq",
+        "connection_id",
+        "sent_at",
+        "stream_seq",
+        "historical",
+        "body"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "results"
+        },
+        "message_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "identity_epoch": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connect_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "stream_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "historical": {
+          "type": "boolean"
+        },
+        "body": {
+          "$ref": "#/$defs/Result"
+        }
+      }
+    },
+    "receipts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "message_id",
+        "device_id",
+        "identity_epoch",
+        "connect_seq",
+        "connection_id",
+        "sent_at",
+        "body"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "receipts"
+        },
+        "message_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "identity_epoch": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connect_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "body": {
+          "$ref": "#/$defs/Receipt"
+        }
+      }
+    }
+  }
+}

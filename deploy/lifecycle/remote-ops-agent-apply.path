@@ -1,0 +1,6 @@
+[Unit]
+Description=Watch for new committed legacy host certificates
+[Path]
+PathExists=/data/remote-ops/agent/identity/state/host-renewal.ready
+[Install]
+WantedBy=multi-user.target

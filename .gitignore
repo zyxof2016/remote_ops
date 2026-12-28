@@ -1,0 +1,26 @@
+/target/
+__pycache__/
+.venv/
+.ruff_cache/
+*.pyc
+
+# Local credentials, device identities and database backups
+.env
+.env.*
+!.env.example
+*.env
+*.key
+*.pem
+*.pfx
+*.p12
+*.dpapi
+*.dump
+*.sqlite*
+*.rops
+/backups/
+/private/
+
+# Keep live deployment evidence local. The flow fixtures use disposable data.
+/docs/console/*
+!/docs/console/FLOW_ACCEPTANCE.md
+!/docs/console/flow/

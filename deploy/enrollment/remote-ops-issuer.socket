@@ -1,0 +1,13 @@
+[Unit]
+Description=Remote Ops local certificate request socket
+[Socket]
+ListenStream=/run/remote-ops-issuer/issue.sock
+SocketUser=root
+SocketGroup=rops-web
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=6
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

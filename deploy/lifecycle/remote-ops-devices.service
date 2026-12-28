@@ -1,0 +1,31 @@
+[Unit]
+Description=Remote Ops private device broker
+After=remote-ops-mqtt.service
+Wants=remote-ops-mqtt.service
+RequiresMountsFor=/data/remote-ops
+[Service]
+User=rops-mqtt
+Group=rops-devices
+SupplementaryGroups=rops-mqtt
+WorkingDirectory=/data/remote-ops
+Environment=LD_LIBRARY_PATH=/data/remote-ops/deps/usr/lib/x86_64-linux-gnu
+RuntimeDirectory=remote-ops-devices
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/data/remote-ops/deps/usr/sbin/mosquitto -c /data/remote-ops/etc/mqtt/device.conf
+ExecStartPost=/usr/bin/timeout 8 /bin/sh -ec 'until test -S /run/remote-ops-devices/mqtt.sock; do sleep 0.1; done; chmod 0660 /run/remote-ops-devices/mqtt.sock'
+Restart=on-failure
+RestartSec=4
+MemoryMax=80M
+CPUQuota=20%
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+[Install]
+WantedBy=multi-user.target

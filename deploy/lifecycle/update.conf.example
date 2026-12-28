@@ -1,0 +1,7 @@
+# remote-ops-device-edge.service.d/70-update.conf
+[Service]
+LoadCredential=update.key:/data/remote-ops/private/update.key
+Environment=OPS_UPDATE_SIGNER=%d/update.key
+Environment=OPS_RELEASE_PUBLIC_KEY=/data/remote-ops/etc/release.der
+Environment=OPS_OBSERVATION_SECS=600
+MemoryMax=256M

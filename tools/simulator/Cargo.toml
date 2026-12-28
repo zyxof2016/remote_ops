@@ -1,0 +1,15 @@
+[package]
+name = "ops-simulator"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+ops-agent-core.workspace = true
+ops-mqtt.workspace = true
+ops-protocol.workspace = true
+rumqttc.workspace = true
+tokio.workspace = true

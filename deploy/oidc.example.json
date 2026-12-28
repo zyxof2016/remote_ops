@@ -1,0 +1,11 @@
+{
+  "issuer": "https://id.example.org/realms/ops",
+  "authorization_endpoint": "https://id.example.org/realms/ops/protocol/openid-connect/auth",
+  "token_endpoint": "https://id.example.org/realms/ops/protocol/openid-connect/token",
+  "client_id": "remote-ops",
+  "client_secret_file": "/etc/remote-ops/oidc-client.secret",
+  "public_key_file": "/etc/remote-ops/oidc-signing.pem",
+  "accounts": [
+    { "subject": "replace-with-idp-subject", "org_id": "org_01", "user_id": "admin" }
+  ]
+}

@@ -1,0 +1,11 @@
+[package]
+name = "ops-domain"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+ops-protocol.workspace = true
+serde.workspace = true

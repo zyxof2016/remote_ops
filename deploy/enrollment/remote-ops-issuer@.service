@@ -1,0 +1,28 @@
+[Unit]
+Description=Remote Ops single device certificate request
+Requisite=remote-ops-mqtt.service
+After=remote-ops-mqtt.service
+RequiresMountsFor=/mnt/datadisk0/data/remote-ops
+StartLimitIntervalSec=0
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=issuer.key:/data/remote-ops/private/agent-issuer.key
+ExecStart=/usr/bin/python3 -IB /data/remote-ops/current/enrollment/issuer.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+RuntimeMaxSec=7s
+MemoryMax=80M
+TasksMax=4
+UMask=0077

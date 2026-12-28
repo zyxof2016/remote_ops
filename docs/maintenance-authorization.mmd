@@ -1,0 +1,50 @@
+sequenceDiagram
+    participant U as 运维浏览器
+    participant S as Rust 会话服务
+    participant P as 授权与审计
+    participant A as Rust Agent
+
+    Note over U,A: 01　申请维护　·　MQTT 常驻，设备在线仅代表可达
+    A-->>S: 已认证设备的 MQTT 心跳
+    U->>S: 点击远程终端，提交工单
+    S->>P: 核验身份、范围和审批
+    break 申请被拒或设备忙
+        S->>P: 记录拒绝原因
+        S-->>U: 不创建会话
+    end
+    S->>P: 使用一次性审批，预留设备
+    P-->>S: 会话记录已创建 · reserved
+    S-->>U: 显示等待确认
+
+    Note over U,A: 02　WSS 按需使用　·　依据 session_id 对应的授权记录核验双方
+    par 操作人
+        U->>S: 接受登录与来源校验
+        S->>P: 核对原登录、组织和权限
+    and 设备
+        A-->>S: 设备身份认证与本机策略结果
+        S->>P: 核对设备身份和原连接
+    end
+    alt 两端均符合授权，且审批仍有效
+        S->>P: 复核期限后转为 active
+        S-->>U: 维护中，显示截止时间
+        Note over U,A: 持续检查权限，退出、到期、断线或撤权时停止访问
+    else 核验失败或等待超时
+        S-->>U: 拒绝访问，进入清理
+    end
+
+    Note over U,A: 03　收回权限　·　平台停止访问与设备完成清理分别记录
+    S->>S: 立即停止访问
+    S->>P: closing　记录结束原因
+    S-->>A: 设备可达时通知撤权
+    S-->>U: 已停止访问，等待清理
+    alt 设备已确认清理
+        A-->>S: 清理完成
+        S->>P: closed　释放设备
+    else 断网或未收到确认
+        S->>P: unconfirmed　占用并告警
+        S-->>U: 清理待核实
+        Note over S,A: 设备本地授权到期失效，重连不恢复旧权限
+        A-->>S: 重连后提供原会话清理结果
+        S->>P: 核实后转为 closed
+    end
+    S-->>U: 向有权用户更新状态

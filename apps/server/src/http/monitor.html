@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设备监控 · Remote Ops</title>
+<style>
+*{box-sizing:border-box}
+:root{color:#172d41;background:#f3f6f9;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+body,h1,h2,p{margin:0}
+main,.bar{max-width:1120px;margin:auto;padding:0 28px}
+header{background:#12283e;color:white}
+.bar,.row,.heading,.tools{display:flex;align-items:center;gap:14px}
+.bar{height:66px}
+.bar strong{letter-spacing:.02em;font-size:17px}
+.spacer{flex:1}
+.bar span{color:#bcd0df;font-size:13px}
+h1{font-size:26px;letter-spacing:-.02em}
+h2{font-size:16px}
+p,small,.muted{color:#577083;font-size:13px}
+button,input,select{color:inherit;border:1px solid #cedbe4;border-radius:7px;padding:9px 14px;font:inherit;background:white;max-width:100%;min-width:0}
+button,select{cursor:pointer}
+button:hover{background:#ecf5fa}
+button:focus-visible,select:focus-visible,input:focus{outline:3px solid #65bfd2}
+#leave{background:transparent;color:white;border-color:#607687;font-size:13px;padding:6px 13px}
+#login,article{background:white;border-radius:12px;border:1px solid #dbe4ec;padding:22px 24px;box-shadow:0 3px 6px #162c4103}
+#login{margin:10vh auto;max-width:430px;padding:32px;display:grid;gap:16px}
+#login button{background:#106d68;color:white;border:0;padding:12px}
+#login button:hover{background:#09534f}
+#login label{font-weight:600;font-size:14px}
+#login input{margin-top:8px;width:100%}
+#warning{margin:16px auto;background:#fff2dc;color:#8a4100;padding:10px 16px;border-radius:8px}
+#warning:empty,[hidden]{display:none!important}
+.heading{margin:32px 0 20px;justify-content:space-between;flex-wrap:wrap}
+.heading p{margin-top:4px;overflow-wrap:anywhere}
+.tools{max-width:100%;flex-wrap:wrap;gap:8px}
+#paging{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:-8px 0 14px}
+#paging button{font-size:13px;padding:6px 10px}
+#title{overflow-wrap:anywhere}
+.heading>div{min-width:0}
+#tip{margin-top:12px;background:#fff3d8;color:#78501a;padding:12px 16px;border-radius:8px}
+#tip:empty{display:none}
+#updated{color:#395367}
+#leave{flex:none}
+#identity{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tools select{max-width:240px;text-overflow:ellipsis}
+.tools button{white-space:nowrap}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:18px 0}
+.status{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px}
+.status div+div{border-left:1px solid #e0e8ed;padding-left:22px}
+.status b{display:block;margin-top:6px;font-size:18px}
+[data-kind="ok"]{color:#08796a}
+[data-kind="bad"]{color:#b54a0b}
+[data-kind="unknown"]{color:#708297}
+.chart strong{font-size:32px;letter-spacing:-.02em;line-height:1.2}
+.chart svg{display:block;width:100%;margin:16px 0 5px;overflow:visible}
+.chart p{margin-top:4px}
+.chart .key{width:10px;height:10px;border-radius:3px;background:var(--line)}
+.list>div{display:flex;align-items:center;gap:10px;font-size:14px;border-top:1px solid #e8eef3;padding:12px 0 4px;margin-top:14px}
+.list span{overflow-wrap:anywhere}
+.list time{color:#52697c;font:13px ui-monospace,monospace}
+.list b{margin-left:auto;white-space:nowrap;font-weight:550}
+.list p{margin-top:16px}
+.resource select{font-size:13px;max-width:58%;padding:6px 8px;text-overflow:ellipsis}
+.resource .numbers{margin:14px 0 8px;display:flex;gap:18px;flex-wrap:wrap}
+.resource strong{font-size:21px}
+.resource meter{width:100%;accent-color:#147d76;display:block;margin:8px 0}
+#checks{margin:12px 0;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#checks span{background:white;border:1px solid #d7e3e7;padding:4px 10px;border-radius:6px;overflow-wrap:anywhere;font-size:13px}
+#checks:empty{display:none}
+footer{margin:16px 0 28px;flex-wrap:wrap}
+@media(max-width:740px){
+  main,.bar{padding:0 16px}
+  .bar{gap:9px;height:58px}
+  .bar strong{font-size:15px}
+  .bar span{font-size:11px}
+  .grid{grid-template-columns:100%;gap:12px;margin:12px 0}
+  .heading{margin:20px 0 16px}
+  .tools{width:100%}
+  .tools select{flex:1;max-width:none}
+  #devices{flex:1 0 100%}
+  article{padding:17px}
+  .status{grid-template-columns:1fr 1fr;gap:14px}
+  .status div:nth-child(3){border:0;padding:0}
+  #login{padding:24px}
+}
+</style>
+<script defer src="/monitor.js"></script>
+</head>
+<body>
+<header><div class="bar">
+<svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#49dfbc" rx="9"/><path d="M5 17h5l4-9 5 16 3-7h5" stroke="#11283f" stroke-width="2.8" fill="none" stroke-linejoin="round"/></svg>
+<strong>Remote Ops</strong><div class="spacer"></div><span id="identity">只读监控</span>
+<button id="leave" hidden>退出</button></div></header>
+<main>
+<p id="warning" role="alert"></p>
+<form id="login" autocomplete="off">
+<h1>设备监控</h1>
+<p>输入部署时分配的只读令牌。页面仅在内存中保存令牌，重新加载后需再次输入。</p>
+<label>只读令牌<input id="token" type="password" required autocomplete="off" placeholder="粘贴 viewer 令牌"></label>
+<button>查看设备</button>
+<a href="/console">账号登录与管理控制台</a>
+</form>
+<section id="panel" hidden>
+<div class="heading"><div><h1 id="title">设备监控</h1><p id="meta"></p></div>
+<div class="tools"><select id="devices" aria-label="选择设备"></select><select id="span" aria-label="查看时段"><option value="15">近 15 分钟</option><option value="30">近 30 分钟</option><option value="60">近 1 小时</option></select><button id="refresh">刷新</button></div></div>
+<div id="paging" hidden><button id="prev">上一页设备</button><small id="pageNum"></small><button id="next">下一页设备</button></div>
+<div id="details">
+<article class="status">
+<div><small>连接状态</small><b id="link"></b></div>
+<div><small>数据新鲜度</small><b id="freshness"></b></div>
+<div><small>业务健康</small><b id="health"></b></div>
+<div><small>最近心跳</small><b id="heartbeat"></b></div>
+</article>
+<p id="tip" role="status"></p>
+<div id="checks"></div>
+<section class="grid" id="charts"></section>
+<template id="chart">
+<article class="chart">
+<div class="row"><i class="key"></i><h2></h2><div class="spacer"></div><small class="period">近 15 分钟</small></div>
+<svg viewBox="0 0 440 134" role="img"></svg>
+<div class="row"><strong></strong><small class="coverage"></small></div>
+<p></p>
+</article>
+</template>
+<div class="grid">
+<article class="resource">
+<div class="row"><h2>可用磁盘</h2><div class="spacer"></div><select id="disk" aria-label="选择挂载点"></select></div>
+<div class="numbers"><strong id="space">—</strong><span id="ratio"></span></div>
+<meter id="capacity" aria-label="磁盘可用比例" min="0" max="100" hidden></meter><p id="disk-info"></p>
+</article>
+<article class="resource">
+<div class="row"><h2>网卡速率</h2><div class="spacer"></div><select id="net" aria-label="选择网卡"></select></div>
+<div class="numbers"><div><small>接收 ↓</small><br><strong id="rx">—</strong></div><div><small>发送 ↑</small><br><strong id="tx">—</strong></div></div>
+<p id="net-info"></p>
+</article>
+</div>
+<div class="grid">
+<article><div class="row"><h2>设备事件</h2><div class="spacer"></div><small class="period">近 15 分钟</small></div><div class="list" id="events"></div></article>
+<article><div class="row"><h2>告警记录</h2><div class="spacer"></div><small>最近 5 条</small></div><div class="list" id="alerts"></div></article>
+</div>
+</div>
+<footer class="row"><small id="updated"></small><div class="spacer"></div><small>每 10 秒刷新 · 时间按浏览器本地时区显示</small></footer>
+</section>
+</main>
+</body>
+</html>

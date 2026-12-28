@@ -1,0 +1,23 @@
+[Unit]
+Description=Remote Ops one-time pre-upgrade session drain
+After=remote-ops-db.service remote-ops-mqtt.service
+ConditionPathExists=/data/remote-ops/etc/legacy-connection
+RequiresMountsFor=/data/remote-ops
+[Service]
+Type=exec
+ExecStart=/bin/bash /data/remote-ops/bin/legacy-connection
+Restart=on-failure
+RestartSec=20s
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/data/remote-ops/etc
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+MemoryMax=48M
+CPUQuota=4%
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_DAC_READ_SEARCH
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,260 @@
+[
+  {
+    "v": 1,
+    "type": "presence",
+    "message_id": "m_1",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:00Z",
+    "stream_seq": 2,
+    "body": {
+      "kind": "online",
+      "deployment_id": "deploy_42",
+      "agent_version": "1.0.0",
+      "config_version": 3,
+      "clock_trusted": true,
+      "services": [],
+      "degraded": false
+    }
+  },
+  {
+    "v": 1,
+    "type": "events",
+    "message_id": "m_2",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:20Z",
+    "stream_seq": 3,
+    "historical": false,
+    "body": {
+      "origin": {
+        "identity_epoch": 2,
+        "connect_seq": 8,
+        "connection_id": "conn_8"
+      },
+      "event_id": "ev_71",
+      "event_seq": 71,
+      "occurred_at": "2026-01-01T00:00:20Z",
+      "clock_trusted": true,
+      "kind": "service_changed",
+      "service": {
+        "target": "collector",
+        "revision": 7,
+        "health": "unhealthy",
+        "checked_at": "2026-01-01T00:00:20Z"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "type": "receipts",
+    "message_id": "m_3",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:21Z",
+    "body": {
+      "kind": "event",
+      "origin_epoch": 2,
+      "event_id": "ev_71",
+      "event_seq": 71
+    }
+  },
+  {
+    "v": 1,
+    "type": "metrics",
+    "message_id": "m_4",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:30Z",
+    "stream_seq": 5,
+    "historical": false,
+    "body": {
+      "origin": {
+        "identity_epoch": 2,
+        "connect_seq": 8,
+        "connection_id": "conn_8"
+      },
+      "window_start": "2026-01-01T00:00:00Z",
+      "window_s": 30,
+      "config_version": 3,
+      "clock_trusted": true,
+      "items": [
+        {
+          "metric": "cpu_pct",
+          "dimension": "",
+          "period_s": 5,
+          "slots": "111111",
+          "count": 6,
+          "stats": {
+            "min": 95,
+            "max": 99,
+            "mean": 95.67,
+            "last": 95
+          }
+        }
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "type": "presence",
+    "message_id": "m_5",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:30Z",
+    "stream_seq": 6,
+    "body": {
+      "kind": "heartbeat",
+      "deployment_id": "deploy_42",
+      "agent_version": "1.0.0",
+      "config_version": 3,
+      "clock_trusted": true,
+      "services": [
+        {
+          "target": "collector",
+          "revision": 7,
+          "health": "unhealthy",
+          "checked_at": "2026-01-01T00:00:20Z"
+        }
+      ],
+      "outbox": {
+        "events": 0,
+        "windows": 1,
+        "dropped": 0
+      },
+      "degraded": false
+    }
+  },
+  {
+    "v": 1,
+    "type": "receipts",
+    "message_id": "m_4_receipt",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:31Z",
+    "body": {
+      "kind": "metrics",
+      "origin_epoch": 2,
+      "window_id": "m_4"
+    }
+  },
+  {
+    "v": 1,
+    "type": "commands",
+    "message_id": "m_6",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:40Z",
+    "body": {
+      "command_id": "cmd_73",
+      "operation_id": "op_73",
+      "approval_id": "ap_731",
+      "target": "collector",
+      "deployment_id": "deploy_42",
+      "expires_at": "2026-01-01T00:01:10Z",
+      "action": "restart_service"
+    }
+  },
+  {
+    "v": 1,
+    "type": "results",
+    "message_id": "m_7",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:48Z",
+    "stream_seq": 8,
+    "historical": false,
+    "body": {
+      "origin": {
+        "identity_epoch": 2,
+        "connect_seq": 8,
+        "connection_id": "conn_8"
+      },
+      "command_id": "cmd_73",
+      "event_seq": 1,
+      "occurred_at": "2026-01-01T00:00:48Z",
+      "state": "succeeded",
+      "health": "healthy",
+      "reason_code": "verified",
+      "instance_changed": true
+    }
+  },
+  {
+    "v": 1,
+    "type": "receipts",
+    "message_id": "m_8",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:49Z",
+    "body": {
+      "kind": "result",
+      "origin_epoch": 2,
+      "command_id": "cmd_73",
+      "event_seq": 1
+    }
+  },
+  {
+    "v": 1,
+    "type": "events",
+    "message_id": "m_9",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:50Z",
+    "stream_seq": 10,
+    "historical": false,
+    "body": {
+      "origin": {
+        "identity_epoch": 2,
+        "connect_seq": 8,
+        "connection_id": "conn_8"
+      },
+      "event_id": "ev_72",
+      "event_seq": 72,
+      "occurred_at": "2026-01-01T00:00:50Z",
+      "clock_trusted": true,
+      "kind": "service_changed",
+      "service": {
+        "target": "collector",
+        "revision": 8,
+        "health": "healthy",
+        "checked_at": "2026-01-01T00:00:50Z"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "type": "receipts",
+    "message_id": "m_10",
+    "device_id": "edge_17",
+    "identity_epoch": 2,
+    "connect_seq": 8,
+    "connection_id": "conn_8",
+    "sent_at": "2026-01-01T00:00:51Z",
+    "body": {
+      "kind": "event",
+      "origin_epoch": 2,
+      "event_id": "ev_72",
+      "event_seq": 72
+    }
+  }
+]

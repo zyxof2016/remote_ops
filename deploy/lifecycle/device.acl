@@ -1,0 +1,4 @@
+pattern write v1/devices/%c/1/presence
+pattern write v1/devices/%c/1/metrics
+pattern write v1/devices/%c/1/events
+pattern read v1/devices/%c/1/receipts

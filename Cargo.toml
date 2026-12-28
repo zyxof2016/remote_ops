@@ -1,0 +1,52 @@
+[workspace]
+members = [
+    "crates/terminal-profile",
+    "crates/protocol",
+    "crates/domain",
+    "crates/agent-core",
+    "crates/mqtt",
+    "crates/server-core",
+    "apps/server",
+    "apps/agent",
+    "tools/simulator",
+    "tools/enroll",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+publish = false
+rust-version = "1.90"
+
+[workspace.dependencies]
+terminal-profile = { path = "crates/terminal-profile" }
+ops-protocol = { path = "crates/protocol" }
+ops-domain = { path = "crates/domain" }
+ops-agent-core = { path = "crates/agent-core" }
+ops-mqtt = { path = "crates/mqtt" }
+ops-server-core = { path = "crates/server-core" }
+anyhow = "1"
+argon2 = "0.5.3"
+x509-parser = "0.18"
+axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false }
+windows-service = "0.8"
+jsonwebtoken = "9.3"
+base64 = "0.22"
+ring = "0.17"
+sha2 = "0.10"
+subtle = "2"
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres","runtime-tokio","tls-rustls-ring","chrono","json","migrate","macros"] }
+sysinfo = { version = "0.30", default-features = false }
+tokio = { version = "1", features = ["macros","rt-multi-thread","signal","time","net","sync"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.dev]
+debug = 0
