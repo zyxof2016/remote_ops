@@ -41,7 +41,7 @@ module.exports = async function ({ login, url, button, click, item, title, close
   }
   await until(async () => {
     await refresh();
-    return devices.some((d) => remoteReady(d) && d.services.some((s) => s.health === "healthy"));
+    return devices.some((d) => remoteReady(d) && d.services?.some((s) => s.health === "healthy"));
   });
   await p.locator("nav button").filter({ hasText: "远程运维" }).click();
   await click(p, "新建计划", "tbody");
@@ -91,7 +91,7 @@ module.exports = async function ({ login, url, button, click, item, title, close
   const deadline = (await call(p, "/workbench")).data.items.find((x) => x.id === id).deadline;
   assert.equal((await issue()).status, 200);
   assert.equal((await op(p, "leave")).status, 200);
-  assert.equal((await op(p, "join")).data.deadline, deadline);
+  assert.equal(Date.parse((await op(p, "join")).data.deadline), Date.parse(deadline));
   const { device_id, deployment_id } = info.targets[0];
   const stale = await fetch(origin + "/api/v1/workbench/exchange", {
     method: "POST",
@@ -175,7 +175,7 @@ module.exports = async function ({ login, url, button, click, item, title, close
     const at = Date.parse(a.events.find((e) => e.details.kind === "begin").at);
     return (
       Date.parse(d.heartbeat_at) > at &&
-      d.services.some((x) => Date.parse(x.checked_at) > at && x.target === a.session.parameters.probe)
+      d.services?.some((x) => Date.parse(x.checked_at) > at && x.target === a.session.parameters.probe)
     );
   }, id);
   await station("核验维护结果");
