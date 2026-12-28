@@ -165,6 +165,56 @@
         display: grid;
         gap: 5px;
       }
+      /* Keep native scrolling and a generous drag target around the slim thumb. */
+      @media (forced-colors: none) {
+        aside, aside nav {
+          --thumb: #456279;
+          scrollbar-color: var(--thumb) transparent;
+          scrollbar-width: thin;
+        }
+        aside:is(:hover, :focus-within), aside:is(:hover, :focus-within) nav {
+          --thumb: #7194aa;
+        }
+        @supports selector(::-webkit-scrollbar) {
+          aside, aside nav {
+            scrollbar-color: auto;
+            scrollbar-width: auto;
+          }
+          :is(aside, aside nav)::-webkit-scrollbar {
+            width: 12px;
+            height: 12px;
+          }
+          :is(aside, aside nav)::-webkit-scrollbar-track,
+          :is(aside, aside nav)::-webkit-scrollbar-corner {
+            background: transparent;
+          }
+          :is(aside, aside nav)::-webkit-scrollbar-thumb {
+            border: 4px solid transparent;
+            border-radius: 12px;
+            background: var(--thumb) padding-box;
+          }
+          :is(aside, aside nav)::-webkit-scrollbar-thumb:hover {
+            border-width: 3px;
+            background-color: #94b6c9;
+          }
+          :is(aside, aside nav)::-webkit-scrollbar-thumb:active {
+            background-color: #60d6bf;
+          }
+        }
+      }
+      @media (min-width: 991px) {
+        aside nav {
+          min-height: 0;
+          align-content: start;
+          overflow-y: auto;
+          overscroll-behavior-y: contain;
+          scrollbar-gutter: stable;
+          margin-right: -12px;
+        }
+      }
+      nav button:focus-visible {
+        outline-offset: -3px;
+      }
       nav button {
         justify-content: flex-start;
         color: #c0d1df;
@@ -662,7 +712,7 @@
       @media (max-width:990px){.stat .hint{font-size:11px}.stat{padding:12px}#stats{gap:8px}}
       @media (max-width:780px){
         #tools .search input{width:100%}
-        nav{display:flex;gap:4px;scrollbar-width:thin}
+        nav{display:flex;gap:4px}
         nav button{padding:10px 8px;flex:none}
         #shortcuts{padding:8px 10px;gap:3px}
         #shortcuts button{padding:7px 8px}
@@ -709,7 +759,7 @@
       .caseTrail{border-left:2px solid #9fd9ce;padding-left:16px;margin-left:4px;display:grid;gap:14px}
       .caseTrail p{margin:5px 0;overflow-wrap:anywhere}
       .checkPair{border-bottom:1px solid #ccdce6;padding:12px 0}
-      @media(min-width:991px){aside{gap:10px}aside nav{min-height:0;overflow-y:auto;scrollbar-width:thin;align-content:start}nav button{padding:8px 12px}.nav-section{padding-top:9px}}
+      @media(min-width:991px){aside{gap:10px}nav button{padding:8px 12px}.nav-section{padding-top:9px}}
       /* The form owns validation and keyboard events. Only the content pane scrolls. */
       html:has(#sheet[open]) {overflow:hidden}
       #sheet {
