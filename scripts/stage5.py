@@ -310,7 +310,7 @@ def lifecycle(m, dev, path):
     m.run(*command, "backup", out, env=env)
     drill_env = dict(env, OPS_RESTORE_DATABASE_URL=env["DATABASE_URL"])
     restored = json.loads(m.run(*command, "restore", out, env=drill_env, capture_output=True).stdout)
-    assert restored["counts"]["migration"] == 19 and restored["frozen"]
+    assert restored["counts"]["migration"] == 20 and restored["frozen"]
     assert restored["counts"]["operations_open"] == 1
     target = env["DATABASE_URL"].replace("/postgres?", "/" + restored["isolated_database"] + "?")
     assert target != env["DATABASE_URL"]

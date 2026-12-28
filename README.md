@@ -2,13 +2,13 @@
 
 [Agent 0.2.7 原生服务管理与自动处置](docs/AUTOMATIC_REMEDIATION.md) 说明处置方案、本地授权、单次审批、恢复验收和人工核实。
 
-[日常运维与变更验收](docs/P0_WORKFLOW.md) 包含工作台、站内通知、故障工单、独立审批、现场实施、恢复结单和 Agent 升级回退。参见[控制台跨页操作验收](docs/console/FLOW_ACCEPTANCE.md)。服务端数据库需迁移至 [0019](migrations/0019_native_services.sql)。
+[日常运维与变更验收](docs/P0_WORKFLOW.md) 包含工作台、站内通知、故障工单、独立审批、现场实施、恢复结单和 Agent 升级回退。参见[控制台跨页操作验收](docs/console/FLOW_ACCEPTANCE.md)。服务端数据库需迁移至 [0020](migrations/0020_workbench.sql)。
 
 [控制台操作手册](docs/CONSOLE_ADMIN.md) · 用户邀请、首次审批、签名包上传、默认版本与设备接入。
 
 [Agent 自动升级与失败回退](docs/AGENT_AUTO_UPDATE.md) 包含存量迁移、审批、灰度放行、验签、健康验收及保护性回退。采样缓存和补报机制见[监控设计](docs/MONITORING.md)。
 
-[远程运维](docs/CONSOLE_ADMIN.md#远程运维) 可从一级菜单和台账进入，支持审批后的只读诊断、会话报告、现场停服核验、服务恢复工单和审计回放。复用数据库 0019 与现有 Agent。
+[远程运维](docs/CONSOLE_ADMIN.md#远程运维) 可从一级菜单和台账进入，支持审批后的只读诊断、会话报告、现场停服核验、服务恢复工单和审计回放。[维护工作台](docs/MAINTENANCE_SESSIONS.md) 可预约并限定操作范围，支持在线监管、维护文档交付与外部审计网关对接。沿用现有 Agent，网关默认关闭。
 
 ## 先选要做的事
 

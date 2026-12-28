@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: 设备运维平台管理 API
   version: 1.0.0-draft
-  description: 设计契约。身份来自受信登录，写操作要求幂等键和 CSRF 校验。
+  description: 设计契约。常规写操作要求登录、幂等键和 CSRF 校验。交接兑换使用独立凭证。
 servers:
 - url: /api/v1
 security:
@@ -3688,6 +3688,137 @@ paths:
           $ref: '#/components/responses/E429'
         '503':
           $ref: '#/components/responses/E503'
+  /workbench:
+    get:
+      operationId: listWorkRooms
+      summary: 可监管的会话、网关目标与服务器时间
+      responses:
+        '200':
+          description: 最多 500 个已开始且未结束的会话
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [now, gateway_device, items]
+                properties:
+                  now: {type: string, format: date-time}
+                  gateway_device: {type: [string, 'null']}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, opened, seen, deadline, online, mine]
+                      properties:
+                        id: {type: string}
+                        opened: {type: string, format: date-time}
+                        seen: {type: [string, 'null'], format: date-time}
+                        deadline: {type: string, format: date-time}
+                        online: {type: boolean}
+                        mine: {type: boolean}
+        default:
+          description: 请求未通过校验或服务暂不可用
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /remote-sessions/{id}/work:
+    post:
+      operationId: workAction
+      summary: 工作台操作，文档及终端签发时只提交一次性随机令牌的 SHA-256
+      parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                required: [action]
+                properties:
+                  action: {enum: [join, pulse, leave, begin, accept, preview, recording]}
+              - type: object
+                additionalProperties: false
+                required: [action, digest]
+                properties:
+                  action: {enum: [document, terminal]}
+                  digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+      responses:
+        '200':
+          description: 仅返回本次操作所需字段。会话首入返回打开时间和截止时间，续租只返回截止时间。
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  opened: {type: string, format: date-time}
+                  deadline: {type: string, format: date-time}
+                  until: {type: string, format: date-time}
+                  text: {type: string}
+                  url: {type: string, format: uri}
+        default:
+          description: 请求未通过校验或服务暂不可用
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /workbench/exchange:
+    post:
+      operationId: exchangeHandoff
+      summary: 现场收件工具或受审计网关兑换凭证。终端请求还须携带网关密钥。
+      security: []
+      parameters:
+      - in: header
+        name: X-Ops-Gateway
+        schema: {type: string, minLength: 32}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, approval_id, device_id, deployment_id, token]
+              additionalProperties: false
+              properties:
+                action: {enum: [collect, receipt, redeem, authorize, recorded]}
+                approval_id: {type: string}
+                device_id: {type: string}
+                deployment_id: {type: string}
+                token: {type: string, pattern: '^[a-f0-9]{64}$', writeOnly: true}
+                sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+                actor: {type: string}
+                recording_id: {type: string}
+              oneOf:
+              - properties:
+                  action: {enum: [collect, receipt]}
+                required: [sha256]
+                not:
+                  anyOf: [{required: [actor]}, {required: [recording_id]}]
+              - properties:
+                  action: {enum: [redeem, authorize, recorded]}
+                required: [actor, recording_id]
+      responses:
+        '200':
+          description: 文档仅首次领取返回正文，终端授权返回本次租约截止时间
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: {const: true}
+                  text: {type: string}
+                  valid_until: {type: string, format: date-time}
+        default:
+          description: 请求未通过校验或服务暂不可用
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /remote-sessions/{id}/events:
     get:
       operationId: remoteHistory
@@ -5702,6 +5833,56 @@ components:
           probe:
             $ref: '#/components/schemas/Id'
           service: {type: string, maxLength: 128}
+    WorkInput:
+      type: object
+      description: 单一部署。两个截止时间相同，申请起最多 24 小时，首次进入后按分钟限时。maintenance 必须绑定探针和预案，document 必须绑定文档。
+      additionalProperties: false
+      required: [purpose, starts_at, minutes, actions]
+      properties:
+        purpose: {const: workbench}
+        starts_at: {type: string, format: date-time}
+        minutes: {type: integer, minimum: 5, maximum: 60}
+        actions:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {enum: [overview, metrics, services, maintenance, document, terminal]}
+        probe: {type: string}
+        recovery: {type: string, minLength: 1, maxLength: 240}
+        document:
+            type: object
+            additionalProperties: false
+            required: [name, text]
+            properties:
+              name: {type: string, maxLength: 84}
+              text: {type: string, minLength: 1, maxLength: 16384, description: UTF-8 编码最多 16384 字节}
+    WorkResult:
+      type: object
+      description: 单一部署。两个截止时间相同，申请起最多 24 小时，首次进入后按分钟限时。maintenance 必须绑定探针和预案，document 必须绑定文档。
+      additionalProperties: false
+      required: [purpose, starts_at, minutes, actions]
+      properties:
+        purpose: {const: workbench}
+        starts_at: {type: string, format: date-time}
+        minutes: {type: integer, minimum: 5, maximum: 60}
+        actions:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {enum: [overview, metrics, services, maintenance, document, terminal]}
+        probe: {type: string}
+        recovery: {type: string, minLength: 1, maxLength: 240}
+        document:
+            type: object
+            additionalProperties: false
+            required: [id, revision, name, bytes, sha256]
+            properties:
+              id: {type: string}
+              revision: {type: integer, minimum: 1}
+              name: {type: string}
+              bytes: {type: integer, minimum: 1, maximum: 16384}
+              sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+        gateway: {type: string, format: uri}
     RemoteHistory:
       type: object
       additionalProperties: false
@@ -5814,7 +5995,9 @@ components:
             items:
               required: [deployment_id]
           parameters:
-            $ref: '#/components/schemas/ScopeRemoteSession'
+            oneOf:
+            - $ref: '#/components/schemas/ScopeRemoteSession'
+            - $ref: '#/components/schemas/WorkInput'
       - properties:
           action:
             const: remediation
@@ -6278,7 +6461,9 @@ components:
             items:
               required: [deployment_id]
           parameters:
-            $ref: '#/components/schemas/ScopeRemoteSession'
+            oneOf:
+            - $ref: '#/components/schemas/ScopeRemoteSession'
+            - $ref: '#/components/schemas/WorkResult'
       - properties:
           action:
             const: remediation

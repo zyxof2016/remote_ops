@@ -387,6 +387,15 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
             time.sleep(1)
 
     if preview:
+        # Constrain the disposable recording stub to the freshly registered device.
+        if os.getenv("OPS_TEST_WORKBENCH_KEY"):
+            stop(server)
+            run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID="observer", OPS_ROLE="auditor"))
+            serve_env["OPS_AUDITED_TERMINAL"] = json.dumps({
+                "org_id": "org_01", "device_id": dev, "origin": "https://gateway.invalid",
+                "token": os.environ["OPS_TEST_WORKBENCH_KEY"]})
+            server = start(SERVER, "serve", env=serve_env)
+            wait_for(ready, 35)
         # A local tour starts the collector immediately, without fault-injection or rotation tests.
         from management import stamp
         manager.admin = manager.login("admin")
@@ -635,7 +644,7 @@ if __name__ == "__main__":
                 raise SystemExit("Missing executable in PATH: " + name)
     # Never inherit production auth, release, or data retention settings in a disposable fixture.
     for key in list(os.environ):
-        if key.startswith("OPS_") and key not in {"OPS_TMPDIR","OPS_TEST_REMEDIATION","OPS_TEST_AUTO","OPS_TEST_VERSION","OPS_TEST_USER_SYSTEMD","OPS_TEST_WORKFLOW", "OPS_TEST_PREVIOUS_AGENT", "OPS_TEST_CLIENTS", "OPS_TEST_REQUESTS", "OPS_TEST_DEVICES", "OPS_TEST_SOAK_SECS", "OPS_TEST_TARGETS", "OPS_TEST_PROXY"}:
+        if key.startswith("OPS_") and key not in {"OPS_TMPDIR","OPS_TEST_WORKBENCH_KEY","OPS_TEST_REMEDIATION","OPS_TEST_AUTO","OPS_TEST_VERSION","OPS_TEST_USER_SYSTEMD","OPS_TEST_WORKFLOW", "OPS_TEST_PREVIOUS_AGENT", "OPS_TEST_CLIENTS", "OPS_TEST_REQUESTS", "OPS_TEST_DEVICES", "OPS_TEST_SOAK_SECS", "OPS_TEST_TARGETS", "OPS_TEST_PROXY"}:
             del os.environ[key]
     with tempfile.TemporaryDirectory(prefix="ops-demo-", dir=temp_parent()) as tmp, contextlib.ExitStack() as stack:
         try:

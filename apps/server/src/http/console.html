@@ -874,6 +874,34 @@
       .remoteRecord {border-left:3px solid #179687;padding-left:14px}
       .remoteRecord small {display:block;margin-top:4px;color:#566e82;overflow-wrap:anywhere}
       .remoteProgress {width:100%;accent-color:#087d6d}
+      main.working > :is(.title,#results,#stats,#journey,#requests){display:none}
+      #station{display:grid;gap:16px;max-width:1480px;margin:auto}
+      .workHead,.workPane,.workSide{background:white;border:1px solid #dce5ea;border-radius:14px;padding:20px;min-width:0}
+      .workHead h2,.workPane h3,.workSide h3{margin:0;color:#18354a}
+      .workHead .row{justify-content:space-between}
+      .workHead small,.workSide small,.workPane small{display:block;margin-top:5px;color:#546e81;overflow-wrap:anywhere}
+      .workBody{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,28%);gap:16px;align-items:start}
+      .workPane,.workSide,.workStack{display:grid;align-content:start;gap:16px;min-width:0}
+      .workPane .remoteTabs{padding:0 0 12px;gap:4px}
+      .workPane .remoteTabs button{font-size:14px;padding:8px 10px;border-radius:7px}
+      .workPane .remoteTabs button[aria-pressed=true]{background:#d9f4ed;color:#085d52}
+      .workPane .remoteConsole,#sheetBody .remoteConsole{max-height:45vh;overflow:auto}
+      .workPane dd,.workHead strong,.workSide,.workStack,.workDoc{overflow-wrap:anywhere;min-width:0}
+      .workPane dl{display:grid;grid-template-columns:minmax(88px,22%) 1fr;gap:10px;margin:0;padding:16px;background:#f6f9fb;border-radius:10px}
+      .workPane dl dd{margin:0}
+      .workPane dt,.workSide dt{color:#536f83}
+      .workPane .sectionLabel{font-weight:600}
+      .workTime{color:#00735e;font-variant-numeric:tabular-nums}
+      .workChecks{display:grid;grid-template-columns:repeat(auto-fit,minmax(151px,1fr));gap:8px}
+      #sheetBody .workChecks label{display:flex;align-items:center;gap:9px;border:1px solid #dbe5ea;border-radius:9px;padding:10px}
+      #sheetBody .workChecks input{width:17px;min-height:17px;height:17px;accent-color:#087d6d}
+      .workChecks label:has(:checked){background:#eefaf7}
+      .workChecks label:has(:disabled){opacity:.62}
+      .workSteps{display:flex;flex-wrap:wrap;gap:9px}
+      .workSteps span{padding:6px 10px;color:#557082;background:#f1f5f8;border-radius:8px;font-size:13px}
+      .workSteps span.done{background:#dcf6ec;color:#05664d}
+      .workSide .remoteRecord{font-size:13px}
+      @media(max-width:970px){.workBody{grid-template-columns:minmax(0,1fr)}.workHead,.workPane,.workSide{padding:14px}.workPane .row{gap:7px}}
     </style>
     <script src="/console.js" defer></script>
   </head>
@@ -914,6 +942,7 @@
         </div>
         <div id="notice" role="status"></div>
         <div id="reconnect" role="alert" hidden></div>
+        <section id="station" hidden aria-label="运维工作台"></section>
         <div id="journey"></div>
         <section id="stats" aria-label="设备概览"></section>
         <section id="requests" aria-label="相关申请"></section>

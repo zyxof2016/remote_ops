@@ -1,0 +1,615 @@
+//! Windowed maintenance, fixed-purpose text handoff and delegated recording.
+//! No device shell, path, executable or network destination comes from a request.
+use super::{
+    manage::{begin, check, Tx},
+    register::{audit, label, reserve},
+    *,
+};
+use axum::extract::Path;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Gateway {
+    origin: String,
+    token: String,
+    org_id: String,
+    device_id: String,
+}
+pub(super) fn gateway() -> anyhow::Result<Option<Arc<Gateway>>> {
+    let Some(raw) = std::env::var_os("OPS_AUDITED_TERMINAL") else {
+        return Ok(None);
+    };
+    let g: Gateway = serde_json::from_str(
+        raw.to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid gateway config"))?,
+    )?;
+    let url = reqwest::Url::parse(&g.origin)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.origin().ascii_serialization() == g.origin
+            && valid_id(&g.org_id)
+            && valid_id(&g.device_id)
+            && g.token.len() >= 32
+            && g.token.bytes().all(|x| x.is_ascii_graphic()),
+        "invalid audited terminal configuration"
+    );
+    Ok(Some(Arc::new(g)))
+}
+fn connector<'a>(app: &'a App, org: &str, dev: &str) -> Api<&'a Gateway> {
+    app.gateway
+        .as_deref()
+        .filter(|g| g.org_id == org && g.device_id == dev)
+        .ok_or(Problem(409, "gateway_unavailable"))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Upload {
+    name: String,
+    text: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Plan {
+    starts_at: DateTime<Utc>,
+    minutes: i32,
+    actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    probe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gateway: Option<String>,
+}
+fn bad() -> Problem {
+    Problem(422, "invalid_scope")
+}
+fn parse(mut data: Value) -> Api<Plan> {
+    check(data["purpose"] == "workbench")?;
+    data.as_object_mut().ok_or_else(bad)?.remove("purpose");
+    serde_json::from_value(data).map_err(|_| bad())
+}
+fn allowed_name(s: &str) -> bool {
+    s.len() <= 84
+        && s.ends_with(".txt")
+        && s.len() > 4
+        && !s.starts_with('.')
+        && !s.contains("..")
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+impl Plan {
+    fn has(&self, action: &str) -> bool {
+        self.actions.iter().any(|s| s == action)
+    }
+    pub(super) fn require(&self, action: &str) -> Api<()> {
+        if self.has(action) {
+            Ok(())
+        } else {
+            Err(Problem(403, "not_in_plan"))
+        }
+    }
+    fn validate(&self, end: DateTime<Utc>) -> Api<()> {
+        check(
+            self.starts_at < end
+                && self.starts_at >= Utc::now() - chrono::Duration::minutes(5)
+                && (5..=60).contains(&self.minutes)
+                && end - self.starts_at >= chrono::Duration::minutes(i64::from(self.minutes))
+                && !self.actions.is_empty()
+                && self.actions.iter().enumerate().all(|(i, k)| {
+                    matches!(
+                        k.as_str(),
+                        "overview"
+                            | "metrics"
+                            | "services"
+                            | "maintenance"
+                            | "document"
+                            | "terminal"
+                    ) && !self.actions[..i].contains(k)
+                })
+                && self.has("document") == self.document.is_some()
+                && self.gateway.is_none()
+                && self.has("maintenance") == self.probe.is_some()
+                && self.has("maintenance") == self.recovery.is_some()
+                && self.probe.as_deref().is_none_or(valid_id)
+                && self.recovery.as_deref().is_none_or(|s| label(s, 240)),
+        )
+    }
+    pub(super) fn check_target(&self, d: &Value) -> Api<()> {
+        if self.probe.as_ref().is_some_and(|probe| {
+            !repair::service(d, probe).is_some_and(|s| s["health"] == "healthy")
+        }) {
+            return Err(Problem(409, "remote_not_ready"));
+        }
+        Ok(())
+    }
+}
+pub(super) async fn prepare(
+    tx: &mut Tx,
+    app: &App,
+    u: &User,
+    t: &approvals::Target,
+    body: Value,
+    end: DateTime<Utc>,
+) -> Api<Value> {
+    let mut p = parse(body)?;
+    p.validate(end)?;
+    if p.has("terminal") {
+        p.gateway = Some(connector(app, &u.org, &t.device_id)?.origin.clone());
+    }
+    if let Some(input) = p.document.take() {
+        let f: Upload = serde_json::from_value(input).map_err(|_| bad())?;
+        check(
+            allowed_name(&f.name)
+                && !f.text.trim().is_empty()
+                && f.text.len() <= 16384
+                && !f
+                    .text
+                    .chars()
+                    .any(|x| x.is_control() && !matches!(x, '\t' | '\r' | '\n')),
+        )?;
+        let doc = id();
+        let sha = auth::digest(&f.text);
+        // The caller holds the organization and device locks. Rollback removes
+        // the document if any remaining approval validation fails.
+        let revision:i64=sqlx::query_scalar("INSERT INTO ops.work_documents(org_id,document_id,device_id,deployment_id,revision,filename,body,sha256)
+         SELECT $1::text,$2::text,$3::text,$4::text,coalesce(max(revision),0)+1,$5,$6,$7 FROM ops.work_documents WHERE org_id=$1 AND device_id=$3
+         RETURNING revision::bigint")
+         .bind(&u.org).bind(&doc).bind(&t.device_id).bind(t.deployment_id.as_deref().ok_or_else(bad)?)
+         .bind(&f.name).bind(&f.text).bind(&sha).fetch_one(&mut **tx).await?;
+        p.document = Some(
+            json!({"id":doc,"revision":revision,"name":f.name,"bytes":f.text.len(),"sha256":sha}),
+        );
+    }
+    let mut data = json!(p);
+    data["purpose"] = json!("workbench");
+    Ok(data)
+}
+
+async fn log(tx: &mut Tx, u: &User, key: &str, dev: &str, kind: &str, result: Value) -> Api<()> {
+    audit(
+        tx,
+        u,
+        Some(dev),
+        "work_event",
+        json!({"approval_id":key,"kind":kind,"result":result}),
+    )
+    .await
+}
+fn login(u: &User) -> Api<&str> {
+    u.session.as_deref().ok_or(Problem(403, "login_required"))
+}
+fn unavailable() -> Problem {
+    Problem(409, "approval_unavailable")
+}
+
+pub(super) async fn lease(tx: &mut Tx, u: &User, a: &Value) -> Api<()> {
+    let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.work_rooms r JOIN ops.approvals a USING(org_id,approval_id)
+     WHERE r.org_id=$1 AND r.approval_id=$2 AND r.login_digest=$3 AND a.applicant=$4 AND a.state='approved'
+     AND r.seen_at>clock_timestamp()-interval '45s' AND least(r.deadline,a.redeem_by)>clock_timestamp()
+     AND ops.allowed(r.org_id,a.reviewer,'approver',NULL,NULL))")
+     .bind(&u.org).bind(a["approval_id"].as_str()).bind(login(u)?).bind(&u.user).fetch_one(&mut **tx).await?;
+    if ok {
+        Ok(())
+    } else {
+        Err(Problem(409, "lease_expired"))
+    }
+}
+pub(super) async fn rooms(
+    State(app): State<App>,
+    Extension(u): Extension<User>,
+) -> Api<Json<Value>> {
+    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',r.approval_id,'opened',r.opened_at,'seen',r.seen_at,'deadline',r.deadline,
+        'mine',r.login_digest IS NOT DISTINCT FROM $3::text,
+        'online',coalesce(r.seen_at>now()-interval '45s' AND s.digest IS NOT NULL AND a.state='approved'
+        AND least(r.deadline,a.redeem_by)>now() AND ops.allowed(a.org_id,a.reviewer,'approver',NULL,NULL)
+        AND ops.allowed(a.org_id,a.applicant,'operator',d.group_id,d.device_id),false))
+      FROM ops.work_rooms r JOIN ops.approvals a USING(org_id,approval_id)
+      JOIN ops.approval_items i USING(org_id,approval_id) JOIN ops.devices d USING(org_id,device_id)
+      LEFT JOIN ops.web_sessions s ON s.digest=r.login_digest AND s.idle_until>now() AND s.expires_at>now()
+      WHERE r.org_id=$1 AND r.deadline>now() AND a.state='approved' AND
+      ((a.applicant=$2 AND ops.allowed(d.org_id,$2,'operator',d.group_id,d.device_id))
+       OR ops.allowed(d.org_id,$2,'auditor',d.group_id,d.device_id) OR ops.allowed(d.org_id,$2,'approver',NULL,NULL))
+       ORDER BY r.opened_at DESC LIMIT 500")
+      .bind(&u.org).bind(&u.user).bind(&u.session).fetch_all(&app.db).await?;
+    let target = app
+        .gateway
+        .as_ref()
+        .filter(|g| g.org_id == u.org)
+        .map(|g| &g.device_id);
+    let gw = if let Some(dev) = target {
+        read::get_device(&app, &u, dev).await.ok().map(|_| dev)
+    } else {
+        None
+    };
+    Ok(Json(
+        json!({"items":rows,"gateway_device":gw,"now":Utc::now()}),
+    ))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Work {
+    Join {},
+    Pulse {},
+    Leave {},
+    Begin {},
+    Accept {},
+    Preview {},
+    Document { digest: String },
+    Terminal { digest: String },
+    Recording {},
+}
+async fn join(tx: &mut Tx, u: &User, key: &str, p: &Plan) -> Api<Value> {
+    // A fresh lease must never reactivate a previous handoff, even in the
+    // same browser. Keep claimed tickets for receipts and recording history.
+    sqlx::query(
+        "UPDATE ops.work_tickets t SET login_digest=''
+         FROM ops.work_rooms r WHERE t.org_id=r.org_id AND t.approval_id=r.approval_id
+         AND r.org_id=$1 AND r.approval_id=$2 AND t.closed_at IS NULL
+         AND (r.login_digest<>$3 OR r.seen_at IS NULL OR r.seen_at<=clock_timestamp()-interval '45s')",
+    )
+    .bind(&u.org)
+    .bind(key)
+    .bind(login(u)?)
+    .execute(&mut **tx)
+    .await?;
+    let (opened,deadline):(DateTime<Utc>,DateTime<Utc>)=sqlx::query_as("INSERT INTO ops.work_rooms(org_id,approval_id,login_digest,seen_at,deadline)
+       SELECT org_id,approval_id,$3,clock_timestamp(),least(redeem_by,clock_timestamp()+$4::int*interval '1 minute')
+       FROM ops.approvals WHERE org_id=$1 AND approval_id=$2 AND redeem_by>clock_timestamp()
+       ON CONFLICT(org_id,approval_id) DO UPDATE SET login_digest=$3,seen_at=clock_timestamp()
+       WHERE work_rooms.deadline>clock_timestamp() AND (work_rooms.login_digest=$3 OR work_rooms.seen_at IS NULL OR
+       work_rooms.seen_at<=clock_timestamp()-interval '45s' OR NOT EXISTS(SELECT FROM ops.web_sessions s WHERE s.digest=work_rooms.login_digest AND s.idle_until>now() AND s.expires_at>now()))
+       RETURNING opened_at,deadline")
+       .bind(&u.org).bind(key).bind(login(u)?).bind(p.minutes).fetch_optional(&mut **tx).await?.ok_or(Problem(409,"room_busy"))?;
+    Ok(json!({"opened":opened,"deadline":deadline}))
+}
+async fn maintain(
+    tx: &mut Tx,
+    u: &User,
+    key: &str,
+    p: &Plan,
+    d: &Value,
+    accept: bool,
+) -> Api<Value> {
+    p.require("maintenance")?;
+    p.check_target(d)?;
+    let probe = p.probe.as_deref().ok_or_else(bad)?;
+    let dev = remote::device_id(d)?;
+    let service = repair::service(d, probe).ok_or_else(bad)?;
+    let (start, done): (Option<DateTime<Utc>>, bool) = sqlx::query_as(
+        "SELECT max(at) FILTER (WHERE details->>'kind'='begin'),
+         coalesce(bool_or(details->>'kind'='accept'),false) FROM ops.audit_log
+         WHERE org_id=$1 AND device_id=$2 AND action='work_event' AND details->>'approval_id'=$3",
+    )
+    .bind(&u.org)
+    .bind(dev)
+    .bind(key)
+    .fetch_one(&mut **tx)
+    .await?;
+    if done || accept != start.is_some() {
+        return Err(Problem(409, "invalid_state"));
+    }
+    if let Some(at) = start {
+        for v in [&service["checked_at"], &d["heartbeat_at"]] {
+            if serde_json::from_value::<DateTime<Utc>>(v.clone()).map_err(|_| bad())? <= at {
+                return Err(Problem(409, "recovery_pending"));
+            }
+        }
+        let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.alert_instances WHERE org_id=$1 AND device_id=$2
+            AND rule_id='service_down' AND dimension=$3 AND recovered_at IS NULL)
+            OR EXISTS(SELECT FROM ops.work_tickets t WHERE t.org_id=$1 AND t.approval_id=$4 AND kind='document' AND closed_at IS NULL)
+            OR ($5 AND NOT EXISTS(SELECT FROM ops.work_tickets t WHERE t.org_id=$1 AND t.approval_id=$4 AND kind='document' AND closed_at IS NOT NULL))")
+            .bind(&u.org).bind(dev).bind(probe).bind(key).bind(p.has("document")).fetch_one(&mut **tx).await?;
+        if waiting {
+            return Err(Problem(409, "recovery_pending"));
+        }
+    }
+    Ok(
+        json!({"probe":service,"heartbeat":d["heartbeat_at"],"version":d["version"],"snapshot":d["snapshot_version"]}),
+    )
+}
+async fn issue(tx: &mut Tx, u: &User, key: &str, kind: &str, digest: &str) -> Api<Value> {
+    check(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|x| x.is_ascii_hexdigit() && !x.is_ascii_uppercase()),
+    )?;
+    let until:DateTime<Utc>=sqlx::query_scalar("INSERT INTO ops.work_tickets(org_id,approval_id,kind,login_digest,digest,expires_at)
+        SELECT org_id,approval_id,$3,login_digest,$4,least(deadline,clock_timestamp()+interval '120s') FROM ops.work_rooms WHERE org_id=$1 AND approval_id=$2
+        ON CONFLICT(org_id,approval_id,kind) DO UPDATE SET login_digest=excluded.login_digest,digest=$4,expires_at=excluded.expires_at
+        WHERE work_tickets.claimed_at IS NULL RETURNING expires_at")
+        .bind(&u.org).bind(key).bind(kind).bind(digest).fetch_optional(&mut **tx).await?.ok_or(Problem(409,"ticket_used"))?;
+    Ok(json!({"until":until}))
+}
+async fn text(tx: &mut Tx, org: &str, t: &Value, p: &Plan) -> Api<String> {
+    let meta = p.document.as_ref().ok_or_else(bad)?;
+    let value:String=sqlx::query_scalar("SELECT body FROM ops.work_documents WHERE org_id=$1 AND device_id=$2 AND deployment_id=$3 AND document_id=$4")
+        .bind(org).bind(remote::device_id(t)?).bind(t["deployment_id"].as_str()).bind(meta["id"].as_str())
+        .fetch_one(&mut **tx).await?;
+    if meta["sha256"] != auth::digest(&value) {
+        return Err(Problem(409, "document_changed"));
+    }
+    Ok(value)
+}
+
+pub(super) async fn work(
+    State(app): State<App>,
+    Extension(u): Extension<User>,
+    Path(key): Path<String>,
+    h: HeaderMap,
+    Json(op): Json<Work>,
+) -> Api<Json<Value>> {
+    let mut tx = begin(&app, &u).await?;
+    let a = remote::access(&mut tx, &u, &key).await?;
+    let t = &a["targets"][0];
+    let dev = remote::device_id(t)?;
+    let plan = parse(a["parameters"].clone())?;
+    let kind = json!(&op)["action"].as_str().ok_or_else(bad)?.to_owned();
+    let mut result = json!({});
+    let mut evidence = json!({});
+    let observe = matches!(op, Work::Preview {} | Work::Recording {});
+    if !observe && a["applicant"] != u.user {
+        return Err(Problem(403, "forbidden"));
+    }
+    if !matches!(op, Work::Pulse {})
+        && reserve(
+            &mut tx,
+            &u,
+            &h,
+            &format!("/remote-sessions/{key}/work"),
+            &op,
+            &key,
+        )
+        .await?
+        .is_some()
+    {
+        return Err(Problem(409, "already_processed"));
+    }
+    match op {
+        Work::Preview {} => {
+            plan.require("document")?;
+            result["text"] = json!(text(&mut tx, &u.org, t, &plan).await?);
+            evidence = json!(plan.document);
+        }
+        Work::Recording {} => {
+            plan.require("terminal")?;
+            let g = connector(&app, &u.org, dev)?;
+            check(plan.gateway.as_ref() == Some(&g.origin))?;
+            let rec:String=sqlx::query_scalar("SELECT recording_id::text FROM ops.work_tickets WHERE org_id=$1 AND approval_id=$2 AND kind='terminal' AND closed_at IS NOT NULL AND recording_id IS NOT NULL")
+            .bind(&u.org).bind(&key).fetch_one(&mut *tx).await?;
+            result["url"] = json!(format!("{}/recordings/{}", g.origin, rec));
+            evidence = json!({"recording_id":rec});
+        }
+        Work::Leave {} => {
+            let n=sqlx::query("UPDATE ops.work_rooms SET seen_at=NULL WHERE org_id=$1 AND approval_id=$2 AND login_digest=$3 AND seen_at IS NOT NULL")
+                .bind(&u.org).bind(&key).bind(login(&u)?).execute(&mut *tx).await?;
+            if n.rows_affected() != 1 {
+                return Err(Problem(409, "lease_expired"));
+            }
+        }
+        _ => {
+            if a["state"] != "approved" || plan.starts_at > Utc::now() {
+                return Err(unavailable());
+            }
+            let d = remote::live(&mut tx, &u, t).await?;
+            if matches!(op, Work::Join {}) {
+                evidence = join(&mut tx, &u, &key, &plan).await?;
+                result = evidence.clone();
+            }
+            lease(&mut tx, &u, &a).await?;
+            match &op {
+                Work::Pulse {} => {
+                    let deadline:DateTime<Utc>=sqlx::query_scalar("UPDATE ops.work_rooms SET seen_at=clock_timestamp() WHERE org_id=$1 AND approval_id=$2 RETURNING deadline")
+                    .bind(&u.org).bind(&key).fetch_one(&mut *tx).await?;
+                    result = json!({"deadline":deadline});
+                }
+                Work::Begin {} | Work::Accept {} => {
+                    evidence =
+                        maintain(&mut tx, &u, &key, &plan, &d, matches!(op, Work::Accept {}))
+                            .await?;
+                }
+                Work::Document { digest } | Work::Terminal { digest } => {
+                    plan.require(&kind)?;
+                    if plan.has("maintenance") {
+                        let open: bool = sqlx::query_scalar(
+                            "SELECT count(*) FILTER (WHERE details->>'kind'='begin')=1
+                             AND count(*) FILTER (WHERE details->>'kind'='accept')=0
+                             FROM ops.audit_log WHERE org_id=$1 AND device_id=$2
+                             AND action='work_event' AND details->>'approval_id'=$3",
+                        )
+                        .bind(&u.org)
+                        .bind(dev)
+                        .bind(&key)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                        if !open {
+                            return Err(Problem(409, "invalid_state"));
+                        }
+                    }
+                    if kind == "terminal" {
+                        let g = connector(&app, &u.org, dev)?;
+                        check(plan.gateway.as_ref() == Some(&g.origin))?;
+                        result["url"] = json!(format!("{}/launch", g.origin));
+                    }
+                    evidence = issue(&mut tx, &u, &key, &kind, digest).await?;
+                    result["until"] = evidence["until"].clone();
+                    if kind == "document" {
+                        evidence["document"] = json!(plan.document)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !matches!(op, Work::Pulse {}) {
+        log(&mut tx, &u, &key, dev, &kind, evidence).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Exchange {
+    action: String,
+    approval_id: String,
+    device_id: String,
+    deployment_id: String,
+    token: String,
+    sha256: Option<String>,
+    actor: Option<String>,
+    recording_id: Option<String>,
+}
+
+// No cookie authentication on this endpoint. A ticket binds the claim to one
+// plan and browser lease. The gateway must additionally authenticate itself.
+pub(super) async fn exchange(
+    State(app): State<App>,
+    Extension(trace): Extension<Trace>,
+    h: HeaderMap,
+    Json(b): Json<Exchange>,
+) -> Api<Json<Value>> {
+    let denied = || Problem(403, "invalid_ticket");
+    check(
+        b.token.len() == 64
+            && b.token.bytes().all(|x| x.is_ascii_hexdigit())
+            && valid_id(&b.approval_id),
+    )?;
+    let kind = match b.action.as_str() {
+        "collect" | "receipt" => "document",
+        "redeem" | "authorize" | "recorded" => "terminal",
+        _ => return Err(bad()),
+    };
+    let digest = auth::digest(&b.token);
+    let key = &b.approval_id;
+    let mut tx = app.db.begin().await?;
+    let org: String = sqlx::query_scalar(
+        "SELECT org_id::text FROM ops.work_tickets WHERE digest=$1 AND approval_id=$2 AND kind=$3",
+    )
+    .bind(&digest)
+    .bind(key)
+    .bind(kind)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(denied)?;
+    sqlx::query("SELECT 1 FROM ops.organizations WHERE org_id=$1 FOR UPDATE")
+        .bind(&org)
+        .fetch_one(&mut *tx)
+        .await?;
+    let (actor,session,claimed,closed,usable,record):(String,String,bool,bool,bool,Option<String>)=sqlx::query_as(
+        "SELECT a.applicant::text,r.login_digest,t.claimed_at IS NOT NULL,t.closed_at IS NOT NULL,t.expires_at>clock_timestamp(),t.recording_id::text
+         FROM ops.work_tickets t JOIN ops.work_rooms r USING(org_id,approval_id) JOIN ops.approvals a USING(org_id,approval_id)
+         WHERE t.org_id=$1 AND t.approval_id=$2 AND t.kind=$3 AND t.digest=$4 FOR UPDATE OF t")
+         .bind(&org).bind(key).bind(kind).bind(&digest).fetch_optional(&mut *tx).await?.ok_or_else(denied)?;
+    if closed {
+        return Err(denied());
+    }
+    let u = User {
+        org: org.clone(),
+        user: actor.clone(),
+        trace: trace.0,
+        roles: vec![],
+        grants: json!([]),
+        session: Some(session),
+        policy: 0,
+    };
+    let a:Value=sqlx::query_scalar("SELECT scope FROM ops.approvals WHERE org_id=$1 AND approval_id=$2 AND action='remote_session'")
+        .bind(&org).bind(key).fetch_one(&mut *tx).await?;
+    let t = &a["targets"][0];
+    let p = parse(a["parameters"].clone())?;
+    p.require(kind)?;
+    if t["device_id"] != b.device_id || t["deployment_id"] != b.deployment_id {
+        return Err(denied());
+    }
+    let mut evidence = json!({"device_id":b.device_id,"deployment_id":b.deployment_id});
+    if kind == "terminal" {
+        let g = connector(&app, &org, &b.device_id)?;
+        let rec = b
+            .recording_id
+            .as_deref()
+            .filter(|s| valid_id(s))
+            .ok_or_else(denied)?;
+        if !matches_secret(header(&h, "x-ops-gateway").unwrap_or(""), &g.token)
+            || b.actor.as_deref() != Some(&actor)
+            || p.gateway.as_ref() != Some(&g.origin)
+            || (claimed && record.as_deref() != Some(rec))
+        {
+            return Err(denied());
+        }
+        evidence["recording_id"] = json!(rec);
+    } else {
+        let doc = p.document.as_ref().ok_or_else(denied)?;
+        if b.recording_id.is_some()
+            || b.actor.is_some()
+            || doc["sha256"] != b.sha256.as_deref().ok_or_else(denied)?
+        {
+            return Err(denied());
+        }
+        evidence["document"] = doc.clone();
+    }
+    let first = matches!(b.action.as_str(), "collect" | "redeem");
+    // A recording may be finalized after early revocation. This never grants access.
+    if b.action != "recorded" {
+        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.web_sessions s JOIN ops.work_tickets t ON t.org_id=s.org_id
+            WHERE s.org_id=$1 AND s.digest=$2 AND s.user_id=$3 AND s.expires_at>now() AND s.idle_until>now()
+              AND t.digest=$4 AND t.login_digest=s.digest)")
+            .bind(&org).bind(login(&u)?).bind(&actor).bind(&digest).fetch_one(&mut *tx).await?;
+        if !active {
+            return Err(denied());
+        }
+        lease(&mut tx, &u, &json!({"approval_id":key})).await?;
+        remote::live(&mut tx, &u, t).await?;
+    }
+    if first == claimed || (!usable && (first || kind == "document")) {
+        return Err(denied());
+    }
+    let mut reply = json!({"accepted":true});
+    if first {
+        if kind == "document" {
+            reply["text"] = json!(text(&mut tx, &org, t, &p).await?);
+        }
+        sqlx::query("UPDATE ops.work_tickets SET claimed_at=clock_timestamp(),recording_id=$2 WHERE digest=$1")
+         .bind(&digest).bind(b.recording_id.as_deref()).execute(&mut *tx).await?;
+    } else if b.action != "authorize" {
+        sqlx::query("UPDATE ops.work_tickets SET closed_at=clock_timestamp() WHERE digest=$1")
+            .bind(&digest)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if kind == "terminal" && b.action != "recorded" {
+        reply["valid_until"]=sqlx::query_scalar("SELECT to_jsonb(least(deadline,seen_at+interval '45 seconds',clock_timestamp()+interval '10 seconds')) FROM ops.work_rooms WHERE org_id=$1 AND approval_id=$2")
+          .bind(&org).bind(key).fetch_one(&mut *tx).await?;
+    }
+    if b.action != "authorize" {
+        let mut source = u.clone();
+        source.user = if kind == "terminal" {
+            "terminal_gateway"
+        } else {
+            "document_receiver"
+        }
+        .to_owned();
+        log(&mut tx, &source, key, &b.device_id, &b.action, evidence).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(reply))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_paths_or_other_file_types() {
+        for s in [
+            "../x.txt", "/a.txt", "run.exe", "a.txt.sh", "a\\b.txt", ".txt", "a\n.txt",
+        ] {
+            assert!(!allowed_name(s));
+        }
+        assert!(allowed_name("巡检-1.txt"));
+    }
+}

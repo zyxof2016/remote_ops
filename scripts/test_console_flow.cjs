@@ -11,8 +11,10 @@ const { once } = require("node:events");
 
 async function run() {
   const root = path.resolve(__dirname, "..");
+  const gatewayKey = process.env.OPS_TEST_BENCH ? require("node:crypto").randomBytes(32).toString("hex") : "";
   const server = spawn("python3", ["-Bu", "scripts/demo.py", "--preview"], {
     cwd: root,
+    env: {...process.env, OPS_TEST_WORKBENCH_KEY:gatewayKey},
     stdio: ["ignore", "pipe", "pipe"],
   });
   let browser;
@@ -65,6 +67,11 @@ async function run() {
     const item = (p, key) => p.locator('#fields [name="' + key + '"]');
     const title = (p, text) => p.locator("#caption").filter({ hasText: text }).waitFor();
     const close = (p) => p.locator("#close").click();
+    if (gatewayKey) {
+      await require("./test_workbench.cjs")({login,url,button,click,item,title,close,root,gatewayKey});
+      assert.deepEqual(errors, []);
+      return;
+    }
     const admin = await login("admin");
     const open = async (name) => {
       await admin.locator("nav button").filter({ hasText: name }).click();

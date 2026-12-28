@@ -12,6 +12,7 @@ use serde::Serialize;
 #[serde(tag = "purpose", rename_all = "snake_case", deny_unknown_fields)]
 enum Scope {
     Diagnose {},
+    Workbench(workbench::Plan),
     FieldStop { probe: String, service: String },
 }
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -32,10 +33,10 @@ pub(super) struct Event {
 fn scope(p: &Value) -> Api<Scope> {
     serde_json::from_value(p.clone()).map_err(|_| Problem(422, "invalid_scope"))
 }
-fn device_id(t: &Value) -> Api<&str> {
+pub(super) fn device_id(t: &Value) -> Api<&str> {
     t["device_id"].as_str().ok_or(Problem(422, "invalid_scope"))
 }
-async fn live(tx: &mut Tx, u: &User, t: &Value) -> Api<Value> {
+pub(super) async fn live(tx: &mut Tx, u: &User, t: &Value) -> Api<Value> {
     let dev = device_id(t)?;
     let (version, state, _) = device(tx, u, dev, "operator").await?;
     same(
@@ -106,13 +107,18 @@ pub(super) async fn validate(
 ) -> Api<()> {
     let s = scope(p)?;
     let d = live(tx, u, t).await?;
+    if let Scope::Workbench(plan) = &s {
+        plan.check_target(&d)?;
+    }
     if let Scope::FieldStop { probe, service } = s {
         binding(tx, u, &d, &probe, &service, false).await?;
     }
     if creating {
         let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.approvals a JOIN ops.approval_items i USING(org_id,approval_id)
         WHERE a.org_id=$1 AND i.device_id=$2 AND a.action='remote_session' AND a.state IN ('pending','approved')
-        AND a.redeem_by>clock_timestamp() AND (a.applicant=$3 OR ($4::text IS NOT NULL AND a.scope->'parameters'->>'service'=$4)))")
+        AND a.redeem_by>clock_timestamp()
+        AND NOT EXISTS (SELECT FROM ops.work_rooms w WHERE w.org_id=a.org_id AND w.approval_id=a.approval_id AND w.deadline<=now())
+        AND (a.applicant=$3 OR ($4::text IS NOT NULL AND a.scope->'parameters'->>'service'=$4)))")
         .bind(&u.org).bind(device_id(t)?).bind(&u.user).bind(p["service"].as_str()).fetch_one(&mut **tx).await?;
         if busy {
             return Err(Problem(409, "remote_busy"));
@@ -121,7 +127,7 @@ pub(super) async fn validate(
     Ok(())
 }
 
-async fn access(tx: &mut Tx, u: &User, key: &str) -> Api<Value> {
+pub(super) async fn access(tx: &mut Tx, u: &User, key: &str) -> Api<Value> {
     let a = approvals::get(tx, u, key).await?;
     check(a["action"] == "remote_session")?;
     let dev = device_id(&a["targets"][0])?;
@@ -137,11 +143,11 @@ async fn access(tx: &mut Tx, u: &User, key: &str) -> Api<Value> {
 
 // Only an observed stop can bind a service alert. Subsequent work order events
 // are correlated by this immutable alert ID, even after the session expires.
-async fn events(tx: &mut Tx, u: &User, a: Value) -> Api<Json<Value>> {
+pub(super) async fn events(tx: &mut Tx, u: &User, a: Value) -> Api<Json<Value>> {
     let rows:Vec<Value>=sqlx::query_scalar("WITH log AS (
       SELECT at,actor_id,action,details,audit_ref FROM ops.audit_log
       WHERE org_id=$1 AND device_id=$2 AND details->>'approval_id'=$3
-      AND action IN ('request_approval','review','revoke_approval','remote_event','remote_export')
+      AND action IN ('request_approval','review','revoke_approval','remote_event','remote_export','work_event')
     ), timeline AS (
       SELECT at,actor_id,action,details,audit_ref::text AS ref,0::bigint AS seq FROM log
       UNION ALL
@@ -178,6 +184,10 @@ async fn capture(tx: &mut Tx, u: &User, a: &Value, kind: &Kind) -> Api<Value> {
      .bind(&u.org).bind(key).fetch_one(&mut **tx).await?;
     if !valid {
         return Err(Problem(409, "approval_unavailable"));
+    }
+    if let Scope::Workbench(plan) = scope(&a["parameters"])? {
+        plan.require(json!(kind).as_str().ok_or(Problem(422, "invalid_scope"))?)?;
+        workbench::lease(tx, u, a).await?;
     }
     match kind {
         Kind::Overview => Ok(

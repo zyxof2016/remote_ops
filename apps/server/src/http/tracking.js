@@ -228,14 +228,21 @@ function saveRoute() {
 async function loadRoute() {
   const key = location.hash.slice(1);
   const approval = /^approvals\/([A-Za-z0-9_-]{1,64})$/.exec(key);
+  stopStation(true);
+  const bench = /^remote\/([A-Za-z0-9_-]{1,64})$/.exec(key);
   const config = key === "releases/configs";
   $("sheet").close();
-  view = approval ? "approvals" : config ? "releases" : Object.hasOwn(titles, key) ? key : "desk";
+  view = bench ? "remote" : approval ? "approvals" : config ? "releases" : Object.hasOwn(titles, key) ? key : "desk";
   releaseTab = config ? "configs" : "batches";
   query = group = approvalSource = status = "";
   selectedResult = null;
   page = 0;
   await refresh();
+  if (bench && me && !unavailable && location.hash.slice(1)===key){
+    const a=taskFor(bench[1]);
+    if (a?.parameters?.purpose==="workbench") return launchStation(a,"plan");
+    return show("无权查看此会话。",true);
+  }
   if (!me || unavailable || !approval || location.hash.slice(1) !== key || view !== "approvals") return;
   const item = taskFor(approval[1]);
   if (!item) return show("找不到该申请或当前账号无权查看。请检查登录组织和申请链接。", true);

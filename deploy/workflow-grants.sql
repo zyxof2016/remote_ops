@@ -4,3 +4,6 @@ GRANT SELECT,INSERT,UPDATE(read_at) ON ops.inbox_events TO ops_runtime;
 GRANT SELECT ON ops.rollback_assets TO ops_runtime;
 GRANT SELECT,INSERT,UPDATE ON ops.update_clients,ops.auto_updates TO ops_runtime;
 GRANT SELECT,INSERT,UPDATE ON ops.remediation_clients,ops.remediation_plans,ops.remediation_jobs TO ops_runtime;
+GRANT SELECT,INSERT ON ops.work_documents TO ops_runtime;
+GRANT SELECT,INSERT,UPDATE(login_digest,seen_at) ON ops.work_rooms TO ops_runtime;
+GRANT SELECT,INSERT,UPDATE(login_digest,digest,expires_at,claimed_at,closed_at,recording_id) ON ops.work_tickets TO ops_runtime;

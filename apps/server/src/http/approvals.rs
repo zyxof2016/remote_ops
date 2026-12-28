@@ -55,7 +55,9 @@ const SELECT:&str="SELECT a.scope || jsonb_strip_nulls(jsonb_build_object('appro
     'reviewer',reviewer,'review_note',review_note,'revocation_note',revocation_note,'result_id',result_id,
     'redeem_by',ops.utc_stamp(redeem_by),'authorized_until',ops.utc_stamp(authorized_until),'version',version,
     'reason',reason,'ticket',ticket,'consumed',EXISTS(SELECT 1 FROM ops.approval_items i WHERE i.org_id=a.org_id AND i.approval_id=a.approval_id AND i.consumed_at IS NOT NULL),
-    'state',CASE WHEN state IN ('pending','approved') AND redeem_by<=now() THEN 'expired' ELSE state END))
+    'state',CASE WHEN state IN ('pending','approved') AND (redeem_by<=now() OR
+     (action='remote_session' AND EXISTS(SELECT FROM ops.work_rooms w WHERE w.org_id=a.org_id AND w.approval_id=a.approval_id AND w.deadline<=now())))
+     THEN 'expired' ELSE state END))
     FROM ops.approvals a WHERE org_id=$1 AND (applicant=$2 OR ops.allowed(org_id,$2,'approver',NULL,NULL)
       OR (a.action='remote_session' AND EXISTS (SELECT FROM ops.devices d WHERE d.org_id=a.org_id
        AND d.device_id=a.scope->'targets'->0->>'device_id' AND ops.allowed(d.org_id,$2,'auditor',d.group_id,d.device_id))))
@@ -154,10 +156,14 @@ pub(super) async fn create(
             }
             match b.action.as_str() {
                 "remote_session" => {
-                    check(
-                        b.redeem_by == b.authorized_until
-                            && b.redeem_by <= Utc::now() + Duration::minutes(20),
-                    )?;
+                    check(b.redeem_by == b.authorized_until)?;
+                    if b.parameters["purpose"] == "workbench" {
+                        b.parameters =
+                            workbench::prepare(&mut tx, &a, &u, t, b.parameters, b.redeem_by)
+                                .await?;
+                    } else {
+                        check(b.redeem_by <= Utc::now() + Duration::minutes(20))?;
+                    }
                     remote::validate(&mut tx, &u, &json!(t), &b.parameters, true).await?;
                 }
                 "remediation" => {

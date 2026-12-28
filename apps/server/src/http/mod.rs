@@ -13,6 +13,7 @@ mod register;
 mod release;
 mod remote;
 pub(crate) mod repair;
+mod workbench;
 mod workflow;
 use anyhow::ensure;
 use axum::{
@@ -49,6 +50,7 @@ struct App {
     origin: String,
     passwords: Arc<tokio::sync::Semaphore>,
     enrollment: Option<Arc<enrollment::Settings>>,
+    gateway: Option<Arc<workbench::Gateway>>,
 }
 #[derive(Clone)]
 struct User {
@@ -118,7 +120,11 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         .unwrap_or(req.uri().path());
     let result = if (matches!(
         path,
-        "/auth/login" | "/auth/activate" | "/enrollment/redeem" | "/enrollment/recover"
+        "/workbench/exchange"
+            | "/auth/login"
+            | "/auth/activate"
+            | "/enrollment/redeem"
+            | "/enrollment/recover"
     ) && req.method() == Method::POST)
         || (matches!(path, "/auth/oidc/start" | "/auth/oidc/callback")
             && req.method() == Method::GET)
@@ -253,6 +259,7 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
     }
     let enrollment = enrollment::settings(&origin)?;
     let app = App {
+        gateway: workbench::gateway()?,
         enrollment,
         scrape_token,
         provider,
@@ -280,6 +287,9 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
         )
         .route("/remediation", get(repair::list).post(repair::save))
         .route("/incidents/{id}", post(incidents::change))
+        .route("/workbench", get(workbench::rooms))
+        .route("/workbench/exchange", post(workbench::exchange))
+        .route("/remote-sessions/{id}/work", post(workbench::work))
         .route("/workflow", get(workflow::settings))
         .route("/workflow/routes/{group}", post(workflow::route))
         .route("/workflow/probes/{device}", post(workflow::probes))
@@ -387,6 +397,8 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
                         include_str!("repair.js"),
                         "\n",
                         include_str!("remote.js"),
+                        "\n",
+                        include_str!("workbench.js"),
                         "\n",
                         include_str!("tracking.js"),
                         "\n",

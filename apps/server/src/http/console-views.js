@@ -255,6 +255,7 @@ const show = (msg = "", error = false) => {
   $("notice").className = error ? "error" : "";
 };
 function clearSession() {
+  stopStation(false);workRooms=null;
   clearTimeout(timer);
   generation++;
   csrf = "";
@@ -554,6 +555,7 @@ function filter(label, options, onchange, current) {
   return s;
 }
 function change(key, choice = "", search = "", { source = "", result = null } = {}) {
+  stopStation(true);
   selectedResult = result;
   $("sheet").close();
   view = key;
@@ -637,6 +639,10 @@ function render() {
   }[view];
   const actions = $("actions");
   actions.replaceChildren(button("刷新", () => refresh(), "", "refresh"));
+  if (view==="remote") {
+    actions.append(button("在线会话 · "+(workRooms?.items.filter(r=>r.online).length||0),liveRooms,"","link"));
+    if(devices.some(remoteReady)) actions.append(button("新建维护计划",pickPlan,"primary","plus"));
+  }
   if (view === "devices" && groups.some((g) => can("device_admin", g)))
     actions.append(button("登记设备", register, "primary", "plus"));
   if (view === "devices" && !groupChoices().length && orgRole("device_admin"))

@@ -9,6 +9,7 @@ Object.assign(messages, {
 });
 const remoteAccess = (d) => d && (can("operator", d) || can("auditor", d) || orgRole("approver"));
 const remoteScope = (a) =>
+  a.parameters.purpose === "workbench" ? planLabel(a.parameters) :
   a.parameters.purpose === "field_stop"
     ? "只读诊断与现场停服确认 · " + a.parameters.probe + " → " + a.parameters.service
     : "只读诊断";
@@ -55,6 +56,7 @@ function remoteRows(add, matches) {
       pair(Object.keys(r?.native || {}).length + " 个本机服务", availablePlans(r).length + " 项可用方案"),
       pair(current ? approvalState(current) : "无进行中会话", sessions.length + " 条申请记录"),
       row(
+        remoteReady(d) && !current && button("新建计划", () => requestPlan(d)),
         button("运维详情", () => remoteDesk(d)),
         button("服务启停", () => remoteServices(d)),
         current &&
@@ -79,8 +81,9 @@ function remoteDesk(d) {
     node(
       "p",
       "guide",
-      "只读诊断终端从平台采样生成报告。会话从提交起 15 分钟内有效。服务启动和重启须另走故障工单审批。",
+      "新建计划可预约维护、限定诊断范围和交付文档。快捷诊断会话从提交起 15 分钟内有效。服务恢复仍需独立审批。",
     ),
+    remoteReady(d) && !current && row(button("新建计划",()=>requestPlan(d),"primary")),
     node("strong", "sectionLabel", "审批授权与会话记录"),
   ];
   if (!records.length)
@@ -93,6 +96,7 @@ function remoteDesk(d) {
       ),
       row(
         button(ownReview(a) ? "审批" : "审批详情", () => review(a)),
+        a.parameters.purpose==="workbench" && button("工作台",()=>openRemote(a,"plan")),
         remoteAccess(d) && button("报告文件", () => openRemote(a, "files")),
         remoteAccess(d) && button("审计回放", () => openRemote(a, "audit")),
       ),
@@ -156,8 +160,14 @@ function endRemote(a) {
         [
           [
             "确认结束",
-            async (f, key) =>
-              trackedRequest(await api("/approvals/" + a.approval_id + "/revoke", f, { key })),
+            async (f, key) => {
+              const ended = await api("/approvals/" + a.approval_id + "/revoke", f, { key });
+              if (station?.id === a.approval_id) {
+                station.joined = false;
+                await stationSync(station);
+              }
+              return trackedRequest(ended);
+            },
             "danger",
           ],
         ],
@@ -250,6 +260,7 @@ function remoteOutput(e) {
   const v = e.details.result,
     kind = e.details.kind;
   const line = (name, value) => name + "   " + (value ?? "—");
+  if (e.action==="work_event") return JSON.stringify(v,null,2);
   if (kind === "overview")
     return [
       line("资产", v.asset),
@@ -318,7 +329,7 @@ function remotePlayback(events) {
       if (i === events.length - 1) seek(0);
       play.textContent = "暂停";
       timer = setInterval(() => {
-        if (!display.isConnected || !$("sheet").open) return stop();
+        if (!display.isConnected || (!display.closest("#station") && !$("sheet").open)) return stop();
         seek(i + 1);
       }, 1800);
     },
@@ -400,6 +411,7 @@ function remoteFiles(data) {
   return parts;
 }
 async function openRemote(a, tab = "terminal", data = null) {
+  if (a.parameters.purpose==="workbench") return launchStation(a,tab==="terminal"?"plan":tab);
   const session = csrf,
     form = $("edit").onsubmit,
     wasOpen = $("sheet").open;

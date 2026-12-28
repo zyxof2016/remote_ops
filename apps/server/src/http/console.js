@@ -824,18 +824,27 @@ function review(a) {
       ["生效", time(p.valid_from)],
       ["失效", time(p.valid_until)],
     );
-  if (a.action === "remote_session") info.push(
+  if (a.action === "remote_session" && p.purpose==="workbench") info.push(
+    ["范围",planLabel(p)],["计划从",time(p.starts_at)],["操作时长",p.minutes+" 分钟，首次进入起算，最晚至执行期限"],
+    ["部署编号",t.deployment_id],["执行限制",p.gateway?"外部终端须独立登录并强制录像 · "+p.gateway:"仅执行勾选的操作，不自动停服"],
+    ...(p.probe?[["核验探针",p.probe],["异常预案",p.recovery]]:[]),
+    ...(p.document?[["维护文档",docLabel(p.document)],["SHA-256",p.document.sha256]]:[]));
+  else if (a.action === "remote_session") info.push(
     ["范围", remoteScope(a)], ["执行限制", "仅查看平台采样和会话报告。现场停服由人员操作，恢复需另行审批。"],
     ["部署编号", t.deployment_id]);
   stageReview(a, info);
   // Put impact, target and requester before the audit identifiers on small screens.
   const priority = ["设备", "设备组", "目标组", "授权用户", "角色", "范围", "规则", "自动执行",
-    "处置方案", "现场处置方案", "签名包", "执行方式", "执行限制", "申请人", "原因", "执行期限"];
+    "计划从","操作时长","核验探针","异常预案","维护文档","处置方案", "现场处置方案", "签名包", "执行方式", "执行限制", "申请人", "原因", "执行期限"];
   const summary = priority.flatMap(label => info.filter(([key]) => key === label));
   const details = info.filter(([key]) => key !== "状态" && !priority.includes(key));
   const elements = [node("p", "guide", nextStep(a)), facts(summary),
       node("strong", "sectionLabel", "申请详情"), facts(details)],
     actions = [], quick = [resultButton(a)];
+  if(a.action==="remote_session" && p.purpose==="workbench" && p.document){
+    const preview=node("pre","remoteConsole");preview.hidden=true;
+    elements.splice(2,0,row(button("复核文档正文",()=>previewDocument(a,preview))),preview);
+  }
   if (!a.consumed && a.applicant === me.user_id && ["expired", "denied", "revoked"].includes(a.state)) {
     if (staleRollout(a)) {
       const d = device(t?.device_id);
@@ -907,10 +916,11 @@ async function refresh() {
       all("/maintenance-windows"),
       who.grants.some((g) => g.role === "security_admin" && g.scope === "org") ? all("/role-bindings") : [],
       loadStage(who),
+      who.roles.some(k=>["operator","approver","auditor","monitoring_admin"].includes(k)) ? api("/workbench") : null,
     ]);
     if (seq !== generation) return;
     me = who;
-    [devices, groups, alerts, approvals, windows, bindings, stage] = data;
+    [devices, groups, alerts, approvals, windows, bindings, stage, workRooms] = data;
     lastSync = new Date();
     unavailable = false;
     $("reconnect").hidden = true;
@@ -919,6 +929,7 @@ async function refresh() {
     $("signin").hidden = true;
     $("app").hidden = false;
     render();
+    if (station && !taskFor(station.id)) stopStation(false);
     $("app").inert = false;
     if (afterSync) {
       const finish = afterSync;
@@ -938,6 +949,7 @@ async function refresh() {
         return;
       }
       $("app").inert = false;
+      stopStation(false);
       unavailable = true;
       document.querySelector("nav").inert = true;
       $("sheet").close();

@@ -28,6 +28,10 @@ COUNTS = """SELECT json_build_object(
  'events',(SELECT count(*) FROM ops.device_events),
  'rollouts',(SELECT count(*) FROM ops.rollouts),
  'migration',(SELECT max(version) FROM public._sqlx_migrations WHERE success));"""
+WORK_COUNTS = """SELECT json_build_object(
+ 'work_documents',(SELECT count(*) FROM ops.work_documents),
+ 'work_rooms',(SELECT count(*) FROM ops.work_rooms),
+ 'work_tickets',(SELECT count(*) FROM ops.work_tickets));"""
 PSQL = ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1"]
 
 
@@ -93,8 +97,12 @@ def backup(directory):
             source.stdin.flush()
             snapshot = source.stdout.readline().strip()
             counts = json.loads(source.stdout.readline())
-            if not snapshot or counts["migration"] not in {16, 17, 18, 19}:
-                raise ValueError("expected migration 16, 17, 18 or 19")
+            if not snapshot or counts["migration"] not in {16, 17, 18, 19, 20}:
+                raise ValueError("expected migration 16, 17, 18, 19 or 20")
+            if counts["migration"] >= 20:
+                source.stdin.write(WORK_COUNTS + "\n")
+                source.stdin.flush()
+                counts.update(json.loads(source.stdout.readline()))
             with archive.open("xb") as out:
                 run(
                     [
@@ -150,6 +158,8 @@ def restore(directory):
         if sink.wait() != 0:
             raise ValueError("restore failed in " + name)
     counts = json.loads(sql(env, COUNTS))
+    if counts["migration"] >= 20:
+        counts.update(json.loads(sql(env, WORK_COUNTS)))
     if counts != manifest["counts"] or sql(env, "SELECT count(*) FROM ops.web_sessions") != "0":
         raise ValueError("restore reconciliation failed in " + name)
     return {"isolated_database": name, "counts": counts, "frozen": True}
