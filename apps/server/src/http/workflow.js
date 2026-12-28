@@ -40,7 +40,7 @@ const ownReview = (a) =>
   orgRole("approver") &&
   a.applicant !== me.user_id &&
   !(a.action === "bind_role" && a.parameters.user_id === me.user_id);
-const toExecute = (a) => a.state === "approved" && !a.consumed && !isAutomatic(a) && a.applicant === me.user_id;
+const toExecute = (a) => a.state === "approved" && !a.consumed && a.action !== "remote_session" && !isAutomatic(a) && a.applicant === me.user_id;
 const activeCase = (c) => c.state !== "closed";
 const mine = (c) => c.owner === me.user_id && activeCase(c);
 const inboxUnread = (n) => !n.read;
@@ -835,6 +835,9 @@ function reapply(a) {
   let values = {};
   if (a.targets.some((t) => !device(t.device_id))) invalid();
   switch (a.action) {
+    case "remote_session":
+      if (!can("operator", d)) invalid();
+      return remoteDesk(d);
     case "remediation": {
       const c = caseById(p.incident_id);
       if (!c || !mine(c) || c.state !== "assigned" || reviewing(c) || !can("operator", d)) invalid();

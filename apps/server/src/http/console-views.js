@@ -51,6 +51,7 @@ for (const logo of document.querySelectorAll(".logo")) {
 const titles = {
   desk: "工作台",
   inbox: "站内通知",
+  remote: "远程运维",
   devices: "设备台账",
   groups: "设备分组",
   probes: "服务健康",
@@ -613,6 +614,7 @@ function render() {
   $("org").textContent = me.org_id;
   $("subtitle").textContent = {
     desk: "按当前账号的权限汇总告警、工单、审批和变更任务",
+    remote: "按设备申请限时诊断，跟踪服务处置、会话文件和审计回放",
     inbox: "最近 200 条站内通知，未读优先。阅读消息不会接手告警",
     probes: "查看 Agent 实际上报的服务健康和本机探针计划",
     routes: "按设备组选择站内接收人，查看值班与外部路由",
@@ -730,6 +732,7 @@ function draw() {
     columns = workflowRows(add, matches);
   else if (["users", "versions", "installers"].includes(view)) columns = adminRows(add, matches);
   else if (["rules", "shifts", "releases", "audit"].includes(view)) columns = stageRows(add, matches);
+  else if (view === "remote") columns = remoteRows(add, matches);
   else if (view === "devices") {
     columns = ["设备 / 资产编号", "分组 / 平台", "管理状态", "连接", "数据", "业务健康", "操作"];
     for (const d of devices) {
@@ -782,6 +785,7 @@ function draw() {
         badge(d.health),
         row(
           !setup && monitorLink(d),
+          remoteShortcut(d),
           button(setup ? "继续接入" : "详情", () => detail(d)),
         ),
       );

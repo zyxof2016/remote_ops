@@ -1,5 +1,6 @@
 // Keep each handoff tied to an approval ID. Ticket numbers may be reused.
 const approvalViews = {
+  remote_session: ["remote"],
   maintenance_window: ["windows"],
   schedule: ["shifts", "routes"],
   rule_change: ["rules"],
@@ -11,12 +12,19 @@ const approvalViews = {
 };
 const isAutomatic = (a) => a.action === "rollout" && a.parameters.automatic;
 function approvalState(a) {
+  if (a.action === "remote_session" && a.state === "approved") return "已授权";
+  if (a.action === "remote_session" && a.state === "revoked") return a.reviewer ? "已结束" : "已撤回";
   if (a.consumed)
     return { rollout: "已创建批次", remediation: "已开始处置", rotate: "已提交轮换" }[a.action] || "已执行";
   if (a.state === "approved") return isAutomatic(a) ? "待核对批次" : "待执行";
   return a.state === "pending" ? "待审批" : labels[a.state];
 }
 function nextStep(a) {
+  if (a.action === "remote_session") {
+    if (a.state === "pending") return "等待独立审批。批准后限申请人使用，截止时间固定。不会自动停服。";
+    if (a.state === "approved") return "会话已授权。结束授权会立即阻止新诊断，已提交的工单仍需独立处理。";
+    return "本次授权已失效。可回放已有记录，继续诊断需重新申请。";
+  }
   const own = a.applicant === me.user_id;
   if (a.consumed) {
     if (a.action === "bind_role" && !canView("bindings"))
@@ -107,6 +115,8 @@ function trackedRequest(a) {
   };
 }
 function resultButton(a) {
+  if (a.action === "remote_session" && a.state !== "pending" && remoteAccess(device(a.targets[0].device_id)))
+    return button(a.state === "approved" ? "进入会话" : "审计回放", () => openRemote(a, a.state === "approved" ? "terminal" : "audit"), "primary");
   const id = a.result_id,
     p = a.parameters;
   if (a.action === "remediation") {

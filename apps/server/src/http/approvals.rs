@@ -56,7 +56,9 @@ const SELECT:&str="SELECT a.scope || jsonb_strip_nulls(jsonb_build_object('appro
     'redeem_by',ops.utc_stamp(redeem_by),'authorized_until',ops.utc_stamp(authorized_until),'version',version,
     'reason',reason,'ticket',ticket,'consumed',EXISTS(SELECT 1 FROM ops.approval_items i WHERE i.org_id=a.org_id AND i.approval_id=a.approval_id AND i.consumed_at IS NOT NULL),
     'state',CASE WHEN state IN ('pending','approved') AND redeem_by<=now() THEN 'expired' ELSE state END))
-    FROM ops.approvals a WHERE org_id=$1 AND (applicant=$2 OR ops.allowed(org_id,$2,'approver',NULL,NULL))
+    FROM ops.approvals a WHERE org_id=$1 AND (applicant=$2 OR ops.allowed(org_id,$2,'approver',NULL,NULL)
+      OR (a.action='remote_session' AND EXISTS (SELECT FROM ops.devices d WHERE d.org_id=a.org_id
+       AND d.device_id=a.scope->'targets'->0->>'device_id' AND ops.allowed(d.org_id,$2,'auditor',d.group_id,d.device_id))))
     AND (action IN ('bind_role','schedule','rule_change') OR NOT EXISTS(
      SELECT 1 FROM jsonb_array_elements(scope->'targets') t WHERE NOT ops.visible_device(org_id,$2,t->>'device_id')))";
 pub(super) async fn get(tx: &mut Tx, u: &User, key: &str) -> Api<Value> {
@@ -137,7 +139,7 @@ pub(super) async fn create(
             check(b.targets.len() == 1)?;
             let t = target.unwrap();
             let dev = &t.device_id;
-            let role = if b.action == "remediation" {
+            let role = if matches!(b.action.as_str(), "remediation" | "remote_session") {
                 "operator"
             } else if b.action == "maintenance_window" {
                 "monitoring_admin"
@@ -151,6 +153,13 @@ pub(super) async fn create(
                     .bind(&u.org).bind(dev).bind(dep).fetch_one(&mut *tx).await?;
             }
             match b.action.as_str() {
+                "remote_session" => {
+                    check(
+                        b.redeem_by == b.authorized_until
+                            && b.redeem_by <= Utc::now() + Duration::minutes(20),
+                    )?;
+                    remote::validate(&mut tx, &u, &json!(t), &b.parameters, true).await?;
+                }
                 "remediation" => {
                     check(state == "enabled" && t.deployment_id.is_some())?;
                     if !b.parameters["automatic"].is_null() {
@@ -254,6 +263,21 @@ pub(super) async fn decide(
         sqlx::query("UPDATE ops.approvals SET reviewer=$3,state=$4,review_note=$5,version=version+1 WHERE org_id=$1 AND approval_id=$2")
             .bind(&u.org).bind(&key).bind(&u.user).bind(if d.decision=="approve"{"approved"}else{"denied"}).bind(&d.reason).execute(&mut *tx).await?;
         if d.decision == "approve" {
+            if current["action"] == "remote_session" {
+                let mut applicant = u.clone();
+                applicant.user = current["applicant"]
+                    .as_str()
+                    .ok_or(Problem(422, "invalid_scope"))?
+                    .to_owned();
+                remote::validate(
+                    &mut tx,
+                    &applicant,
+                    &current["targets"][0],
+                    &current["parameters"],
+                    false,
+                )
+                .await?;
+            }
             super::release::on_approval(&mut tx, &u, &current, &key).await?;
         }
         if current["action"] == "remediation" {
@@ -285,6 +309,10 @@ pub(super) async fn revoke(
 ) -> Api<Json<Value>> {
     let mut tx = begin(&a, &u).await?;
     let current = get(&mut tx, &u, &key).await?;
+    // Scoped auditors can inspect a remote session but cannot revoke one.
+    if current["applicant"] != u.user {
+        require(&mut tx, &u, "approver", None, None).await?;
+    }
     check(label(&r.reason, 512))?;
     if reserve(
         &mut tx,

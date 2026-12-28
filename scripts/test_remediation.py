@@ -11,6 +11,53 @@ import time
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 from demo import port
 from distribute import version
+from management import stamp
+
+
+def check_remote_session(m, path):
+    api = m.api
+    device = api(path)
+    target = dict(device_id=device["device_id"], device_version=device["version"], deployment_id=device["deployment_id"])
+    end = stamp(900)
+    body = dict(action="remote_session", targets=[target], ticket="QA", reason="diagnostics",
+                parameters=dict(purpose="diagnose"), redeem_by=end, authorized_until=end)
+    api("/approvals", dict(body, authorized_until=stamp(1800)), status=422)
+    api("/approvals", dict(body, parameters={"purpose": "field_stop", "probe": "api", "service": "other"}), status=409)
+    api("/approvals", dict(body, parameters={"purpose": "diagnose", "path": "/"}), status=422)
+    request = api("/approvals", body, status=201)
+    key = request["approval_id"]
+    api("/approvals", body, status=409)
+    route = "/approvals/" + key
+    events = "/remote-sessions/" + key + "/events"
+    api(events, who=1, status=404)
+    api(events, {"kind": "overview"}, status=409)
+    decision = dict(decision="approve", reason="QA")
+    api(route+"/decision", decision, etag=1, status=403)
+    api(route+"/decision", decision, who=m.reviewer, etag=1)
+    api(events, {"kind": "overview"}, who=m.reviewer, status=403)
+    api(events, {"kind": "confirm_stop"}, status=403)
+    for kind in ("overview", "metrics", "services"):
+        record = api(events, {"kind": kind}, key="session-" + kind)
+        assert record == api(events, {"kind": kind}, key="session-" + kind)
+        assert record["events"][-1]["details"]["kind"] == kind
+    api(events, {"kind": "overview"}, key="session-metrics", status=409)
+    api(route+"/revoke", dict(reason="end"), who=m.reviewer)
+    api(events, {"kind": "overview"}, status=409)
+    history = api(events, {"kind": "export"})
+    assert history == api(events) and history["session"]["state"] == "revoked"
+    assert [e["action"] for e in history["events"]] == [
+        "request_approval", "review", "remote_event", "remote_event", "remote_event", "revoke_approval", "remote_export"]
+    # Only the disposable demo database. Expire the new, uniquely identified grant.
+    approval = api("/approvals", body, status=201)["approval_id"]
+    api("/approvals/" + approval + "/decision", decision, who=m.reviewer, etag=1)
+    assert len(approval) == 32 and approval.isalnum()
+    m.run("psql", "-X", m.env["DATABASE_URL"], "-v", "ON_ERROR_STOP=1", "-c",
+          "UPDATE ops.approvals SET redeem_by=now(), authorized_until=now() "
+          f"WHERE org_id='org_01' AND action='remote_session' AND approval_id='{approval}'")
+    expired = "/remote-sessions/" + approval + "/events"
+    api(expired, {"kind": "metrics"}, status=409)
+    assert api(expired)["session"]["state"] == "expired"
+    print("PASS remote scope, independent review, deduplication, diagnostics, expiry, revocation, export and replay", flush=True)
 
 
 def exercise(m, path, env, service, start, binary):
@@ -57,6 +104,7 @@ def exercise(m, path, env, service, start, binary):
     probes = json.dumps({"api": f"http://127.0.0.1:{service.server_port}/health"})
     agent = start(binary/"ops-agent", env=dict(env, OPS_PROBES=probes))
     m.wait(lambda: api(path)["health"] == "unhealthy" and api(path)["freshness"] == "fresh", 100)
+    check_remote_session(m, path)
     assert poll(restart=False) is None
     draft = dict(device_id=dev, probe="api", name="QA", action="restart", enabled=True, version=0)
     api("/remediation", draft, who=2, status=403)

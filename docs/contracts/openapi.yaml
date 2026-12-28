@@ -3688,6 +3688,57 @@ paths:
           $ref: '#/components/responses/E429'
         '503':
           $ref: '#/components/responses/E503'
+  /remote-sessions/{id}/events:
+    get:
+      operationId: remoteHistory
+      summary: 会话审计与回放，编号为远程运维审批编号
+      parameters:
+      - $ref: '#/components/parameters/id'
+      responses:
+        '200':
+          description: 审批快照、诊断记录和已绑定告警的工单事件，按时间排序
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemoteHistory'
+        default:
+          description: 请求未通过校验或服务暂不可用
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      operationId: remoteEvent
+      summary: 记录只读诊断、核对一次现场停服或导出已有报告，不向设备发指令
+      parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind]
+              properties:
+                kind:
+                  type: string
+                  enum: [overview, metrics, services, confirm_stop, export]
+      responses:
+        '200':
+          description: 审批快照、诊断记录和已绑定告警的工单事件，按时间排序
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemoteHistory'
+        default:
+          description: 请求未通过校验或服务暂不可用
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /remediation:
     get:
       operationId: listRemediation
@@ -5635,6 +5686,40 @@ components:
           $ref: '#/components/schemas/Id'
         device_version:
           $ref: '#/components/schemas/Version'
+    ScopeRemoteSession:
+      description: 限单一部署。两个期限相同，申请起最多 20 分钟。现场停服需独立探针和已启用的启动方案。
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [purpose]
+        properties:
+          purpose: {const: diagnose}
+      - type: object
+        additionalProperties: false
+        required: [purpose, probe, service]
+        properties:
+          purpose: {const: field_stop}
+          probe:
+            $ref: '#/components/schemas/Id'
+          service: {type: string, maxLength: 128}
+    RemoteHistory:
+      type: object
+      additionalProperties: false
+      required: [session, events]
+      properties:
+        session:
+          $ref: '#/components/schemas/Approval'
+        events:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [at, actor, action, details]
+            properties:
+              at: {type: string, format: date-time}
+              actor: {type: string}
+              action: {type: string}
+              details: {type: object}
     ApprovalInput:
       type: object
       additionalProperties: false
@@ -5659,6 +5744,7 @@ components:
           - bind_role
           - maintenance_window
           - remediation
+          - remote_session
           - rule_change
           - reconcile
           - schedule
@@ -5719,6 +5805,16 @@ components:
             const: bind_role
           parameters:
             $ref: '#/components/schemas/ScopeBindRole'
+      - properties:
+          action:
+            const: remote_session
+          targets:
+            minItems: 1
+            maxItems: 1
+            items:
+              required: [deployment_id]
+          parameters:
+            $ref: '#/components/schemas/ScopeRemoteSession'
       - properties:
           action:
             const: remediation
@@ -6173,6 +6269,16 @@ components:
             const: bind_role
           parameters:
             $ref: '#/components/schemas/ScopeBindRole'
+      - properties:
+          action:
+            const: remote_session
+          targets:
+            minItems: 1
+            maxItems: 1
+            items:
+              required: [deployment_id]
+          parameters:
+            $ref: '#/components/schemas/ScopeRemoteSession'
       - properties:
           action:
             const: remediation

@@ -11,6 +11,7 @@ mod policy;
 mod read;
 mod register;
 mod release;
+mod remote;
 pub(crate) mod repair;
 mod workflow;
 use anyhow::ensure;
@@ -273,6 +274,10 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(me))
         .route("/incidents", get(incidents::list))
+        .route(
+            "/remote-sessions/{id}/events",
+            get(remote::history).post(remote::record),
+        )
         .route("/remediation", get(repair::list).post(repair::save))
         .route("/incidents/{id}", post(incidents::change))
         .route("/workflow", get(workflow::settings))
@@ -380,6 +385,8 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
                         include_str!("workflow.js"),
                         "\n",
                         include_str!("repair.js"),
+                        "\n",
+                        include_str!("remote.js"),
                         "\n",
                         include_str!("tracking.js"),
                         "\n",

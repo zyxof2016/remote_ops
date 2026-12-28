@@ -137,8 +137,12 @@ const dateInput = (label, name, delta) => {
 const iso = (value) => new Date(value).toISOString();
 // Keep generated deadlines stable if a network error requires resubmission.
 let lastApplication;
-function deadlines(key) {
+function deadlines(key, action) {
   if (lastApplication?.key !== key) lastApplication = { key, start: Date.now() };
+  if (action === "remote_session") {
+    const end = iso(lastApplication.start + 15 * 60000);
+    return {redeem_by: end, authorized_until: end};
+  }
   return {
     redeem_by: iso(lastApplication.start + 3600000),
     authorized_until: iso(lastApplication.start + 8 * 86400000 - 60000),
@@ -497,6 +501,7 @@ async function detail(d) {
     contents.push(
       row(
         monitorLink(d),
+        remoteShortcut(d),
         button("运维记录与升级", () => deviceWork(d)),
         button("小时汇总", () => hourlyMetrics(d)),
         button("关联告警", () => change("alerts", "", d.device_id)),
@@ -637,7 +642,7 @@ async function apply(action, d, parameters, form, key) {
       targets,
       ticket: form.ticket,
       reason: form.reason,
-      ...deadlines(key),
+      ...deadlines(key, action),
     },
     { key },
   );
@@ -819,6 +824,9 @@ function review(a) {
       ["生效", time(p.valid_from)],
       ["失效", time(p.valid_until)],
     );
+  if (a.action === "remote_session") info.push(
+    ["范围", remoteScope(a)], ["执行限制", "仅查看平台采样和会话报告。现场停服由人员操作，恢复需另行审批。"],
+    ["部署编号", t.deployment_id]);
   stageReview(a, info);
   // Put impact, target and requester before the audit identifiers on small screens.
   const priority = ["设备", "设备组", "目标组", "授权用户", "角色", "范围", "规则", "自动执行",
@@ -864,7 +872,9 @@ function review(a) {
           async (f, key) => trackedRequest(await api(path + "/decision", { decision, reason: f.reason }, { etag: a.version, key })),
           decision === "deny" ? "danger" : "primary",
         ]);
-    } else if (own || reviewer)
+    } else if ((own || reviewer) && a.action === "remote_session" && a.state === "approved")
+      quick.push(endRemote(a));
+    else if (own || reviewer)
       quick.push(
         button(
           "撤回审批",

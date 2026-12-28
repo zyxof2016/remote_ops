@@ -147,7 +147,7 @@ pub(super) async fn save(
     tx.commit().await?;
     Ok(Json(result))
 }
-fn service<'a>(d: &'a Value, probe: &str) -> Option<&'a Value> {
+pub(super) fn service<'a>(d: &'a Value, probe: &str) -> Option<&'a Value> {
     if d["link"] != "online" || d["freshness"] != "fresh" || d["degraded"] != false {
         return None;
     }

@@ -22,6 +22,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
+from distribute import version as agent_version
 from management import stamp
 
 
@@ -384,7 +385,8 @@ def exercise(
     m.wait(lambda: api(path)["health"] == "healthy", 65)
     before = api(path)
     old = signed(previous, before["agent_version"], "old")
-    new = signed(agent, "0.2.3", "new")
+    release_version = agent_version()
+    new = signed(agent, release_version, "new")
     auth = {"Cookie": "ops_session=" + m.sessions[m.admin]["token"]}
     assert json.loads(request(second, "/api/v1" + path, headers=auth)[1])["link"] == "online"
     then = time.monotonic()
@@ -415,7 +417,7 @@ def exercise(
     plan = {
         "device_ids": [dev],
         "max_parallel": 1,
-        "package_version": "0.2.3",
+        "package_version": release_version,
         "config": {"config_id": "pilot", "version": rev["version"]},
     }
     batch = api("/rollouts", m.approve("rollout", plan, path), status=202)
@@ -431,7 +433,7 @@ def exercise(
     running = install("pilot", agent)
     route = "/rollouts/" + batch["rollout_id"]
     m.wait(lambda: api(route)["state"] == "paused", 60)
-    assert api(path)["agent_version"] == "0.2.3"
+    assert api(path)["agent_version"] == release_version
     stop(running)
     service.healthy = True
     print("PASS pilot unhealthy, rollout paused, old process stopped")
@@ -473,7 +475,7 @@ def exercise(
     print(
         "PASS signed field recovery",
         before["agent_version"],
-        "-> 0.2.3 ->",
+        f"-> {release_version} ->",
         current["agent_version"],
         "new deployment, trusted queue and continuous health",
     )
