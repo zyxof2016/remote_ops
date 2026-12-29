@@ -84,6 +84,7 @@ function remoteDesk(d) {
       "新建计划可预约维护、限定诊断范围和交付文档。快捷诊断会话从提交起 15 分钟内有效。服务恢复仍需独立审批。",
     ),
     remoteReady(d) && !current && row(button("申请巡检",()=>requestPlan(d,true),"primary"),button("新建计划",()=>requestPlan(d))),
+    operationEntries(d,current),
     node("strong", "sectionLabel", "审批授权与会话记录"),
   ];
   if (!records.length)
@@ -211,10 +212,7 @@ function remoteServices(d) {
     else if (can("operator", d) && !current)
       contents.push(node("small", "muted", "停服申请需要运行正常的独立探针、启动授权和可用启动方案。"));
   });
-  const active = alerts.filter(
-    (x) => x.device_id === d.device_id && x.rule_id === "service_down" && x.state === "firing",
-  );
-  for (const a of active) contents.push(pair(alertTitle(a), "触发于 " + time(a.fired_at)), remoteIncident(a));
+  contents.push(...serviceQueue(d));
   if (current)
     contents.push(
       row(
@@ -225,7 +223,7 @@ function remoteServices(d) {
     );
   contents.push(
     sheetActions(
-      button("返回设备", () => remoteDesk(d)),
+      button("服务授权", () => serviceAccess(d)),
       refreshRecord("刷新状态", () => remoteServices(device(d.device_id))),
       r && button("处置方案", () => repairList(d), "primary"),
     ),
@@ -263,6 +261,7 @@ function remoteOutput(e) {
   const line = (name, value) => name + "   " + (value ?? "—");
   if (kind==="inspect") return [
     line("Agent", v.agent), line("快照", v.snapshot), line("心跳", time(v.heartbeat)),
+    ...(v.tracked_alerts||[]).map(id=>line("关联告警",id)),
     ...v.services.map(x => line(x.target,probeSummary(x) + " · " + time(x.checked_at))),
     ...(v.outbox ? [line("待补报窗口 / 事件 / 累计丢弃", [v.outbox.windows,v.outbox.events,v.outbox.dropped].join(" / "))] : []),
   ].join("\n");

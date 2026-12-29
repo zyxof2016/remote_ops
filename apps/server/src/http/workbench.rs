@@ -52,6 +52,9 @@ pub(super) struct Plan {
     actions: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dual_review: bool,
+    /// Dedicated, read-only maintenance with a separate incident approval path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    follow_service: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +126,10 @@ impl Plan {
                     .is_none_or(|id| self.has("terminal") && valid_id(id) && id != "default")
                 && self.has("maintenance") == self.probe.is_some()
                 && self.has("maintenance") == self.recovery.is_some()
+                && (!self.follow_service
+                    || (self.actions.len() == 2
+                        && self.has("inspection")
+                        && self.has("maintenance")))
                 && self.probe.as_deref().is_none_or(valid_id)
                 && self.recovery.as_deref().is_none_or(|s| label(s, 240)),
         )
@@ -288,7 +295,7 @@ pub(super) async fn rooms(
     let providers = app.providers.catalog(&app, &u).await?;
     let default = providers.iter().find(|p| p["id"] == "default");
     Ok(Json(
-        json!({"items":rows,"host_profiles":teleport::profiles(&app,&u).await?,"providers":providers,"gateway_device":default.map(|p|&p["device_id"]),"isolated":default.is_some_and(|p|p["isolated"]==true),"now":Utc::now()}),
+        json!({"items":rows,"protected_service_prefixes":ops_protocol::repair::PROTECTED_SERVICE_PREFIXES,"host_profiles":teleport::profiles(&app,&u).await?,"providers":providers,"gateway_device":default.map(|p|&p["device_id"]),"isolated":default.is_some_and(|p|p["isolated"]==true),"now":Utc::now()}),
     ))
 }
 
@@ -385,6 +392,61 @@ async fn inspect(tx: &mut Tx, org: &str, dev: &str, d: &Value) -> Api<Value> {
         "failures":failures,"unknown":unknown}),
     )
 }
+
+enum FollowStep {
+    Begin,
+    Inspect,
+    Accept,
+}
+
+// Scope is derived from the approved deployment, probe and server-side begin
+// event. Neither alert identifiers nor incident status come from the browser.
+async fn follow_service(
+    tx: &mut Tx,
+    org: &str,
+    key: &str,
+    dev: &str,
+    probe: &str,
+    action: FollowStep,
+) -> Api<Vec<String>> {
+    type ServiceHistory = (
+        Vec<String>,
+        bool,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    );
+    let (alerts, busy, recovered, inspected_ok): ServiceHistory =
+        sqlx::query_as(
+            "WITH history AS (
+              SELECT at, details->>'kind' AS kind, details->'result' AS result
+              FROM ops.audit_log WHERE org_id=$1 AND device_id=$2 AND action='work_event'
+              AND details->>'approval_id'=$3
+            ), inspected AS (
+              SELECT at,result FROM history WHERE kind='inspect' ORDER BY at DESC LIMIT 1
+            )
+            SELECT coalesce(array_agg(a.alert_id::text ORDER BY a.fired_at),ARRAY[]::text[]),
+              coalesce(bool_or(a.recovered_at IS NULL OR i.state <> 'closed'),false),
+              max(a.recovered_at),
+              (SELECT at FROM inspected WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(result->'services') s
+                  WHERE s->>'target'=$4 AND s->>'health'='healthy'))
+            FROM ops.alert_instances a LEFT JOIN ops.incidents i USING(org_id,alert_id)
+            WHERE a.org_id=$1 AND a.device_id=$2 AND a.rule_id='service_down' AND a.dimension=$4
+              AND (a.fired_at >= (SELECT max(at) FROM history WHERE kind='begin')
+                OR a.recovered_at IS NULL OR i.state <> 'closed')",
+        )
+        .bind(org).bind(dev).bind(key).bind(probe)
+        .fetch_one(&mut **tx).await?;
+    if !matches!(action, FollowStep::Inspect) && busy {
+        return Err(Problem(409, "service_case_open"));
+    }
+    if matches!(action, FollowStep::Accept)
+        && inspected_ok.is_none_or(|at| recovered.is_some_and(|end| at <= end))
+    {
+        return Err(Problem(409, "service_reinspect"));
+    }
+    Ok(alerts)
+}
+
 async fn maintain(
     tx: &mut Tx,
     u: &User,
@@ -433,9 +495,17 @@ async fn maintain(
             return Err(Problem(409, "recovery_pending"));
         }
     }
-    Ok(
-        json!({"probe":service,"heartbeat":d["heartbeat_at"],"version":d["version"],"snapshot":d["snapshot_version"]}),
-    )
+    let mut evidence = json!({"probe":service,"heartbeat":d["heartbeat_at"],"version":d["version"],"snapshot":d["snapshot_version"]});
+    if p.follow_service {
+        let action = if accept {
+            FollowStep::Accept
+        } else {
+            FollowStep::Begin
+        };
+        evidence["tracked_alerts"] =
+            json!(follow_service(tx, &u.org, key, dev, probe, action).await?);
+    }
+    Ok(evidence)
 }
 async fn issue(tx: &mut Tx, u: &User, key: &str, kind: &str, digest: &str) -> Api<Value> {
     check(
@@ -556,6 +626,13 @@ pub(super) async fn work(
                     plan.require("inspection")?;
                     require_open(&mut tx, &u.org, dev, &key, &plan).await?;
                     result = inspect(&mut tx, &u.org, dev, &d).await?;
+                    if plan.follow_service {
+                        let probe = plan.probe.as_deref().ok_or_else(bad)?;
+                        result["tracked_alerts"] = json!(
+                            follow_service(&mut tx, &u.org, &key, dev, probe, FollowStep::Inspect)
+                                .await?
+                        );
+                    }
                     evidence = result.clone();
                 }
                 Work::Begin {} | Work::Accept {} => {
@@ -762,6 +839,21 @@ async fn exchange_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn service_followup_is_limited_to_inspection_and_maintenance() {
+        let now = Utc::now();
+        for (actions, ok) in [
+            (json!(["inspection", "maintenance"]), true),
+            (json!(["maintenance"]), false),
+            (json!(["inspection", "maintenance", "terminal"]), false),
+        ] {
+            let p = parse(json!({"purpose":"workbench","actions":actions,
+                "starts_at":now,"minutes":15,"follow_service":true,
+                "probe":"orders","recovery":"notify owner"}))
+            .unwrap_or_else(|_| panic!("valid plan shape"));
+            assert_eq!(p.validate(now + chrono::Duration::hours(1)).is_ok(), ok);
+        }
+    }
     #[test]
     fn reject_paths_or_other_file_types() {
         for s in [

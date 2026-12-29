@@ -59,22 +59,27 @@ function repairGuide(d) {
 function repairList(d) {
   const r=readiness(d), edit=can("monitoring_admin",d);
   const items=[facts([["设备", d.name],["可用方案", availablePlans(r).length],["执行条件","当前设备的服务异常工单经独立审批后执行一次"]]),
-    ...serviceBindings(r),sheetActions(button("接入检查",()=>repairGuide(d)),edit && r.ready && serviceAliases(r).length>0 && button("新建方案",()=>editRepair(d),"primary"))];
+    ...serviceBindings(r),sheetActions(button("接入检查",()=>repairGuide(d)),button("服务授权",()=>serviceAccess(d)),edit && r.ready && serviceAliases(r).length>0 && button("新建方案",()=>editRepair(d),"primary"))];
   for(const p of r.plans){
     items.push(pair(repairLabel(p), !p.enabled ? "已停用" : availablePlans(r).includes(p) ? "可申请" : "等待设备或本地授权"));
-    if(edit) items.push(row(button("编辑名称",()=>editRepair(d,p)),button(p.enabled?"停用":"启用",()=>editRepair(d,p,true))));
+    if (edit) {
+      const matches = r.ready && supports(r,p.probe,p.action,p.service);
+      items.push(row((!p.enabled || matches) && button("编辑名称",()=>editRepair(d,p)),
+        (p.enabled || matches) && button(p.enabled?"停用":"启用",()=>editRepair(d,p,true)),
+        !p.enabled && !matches && node("small","muted","设备尚未上报匹配的授权，暂不可启用。")));
+    }
   }
   if(!r.plans.length) items.push(node("p","muted","尚未创建方案。处置通道连接后由监控管理员按服务设置。"));
   sheet("处置方案 · "+d.name,items);
 }
-function editRepair(d,p,toggle=false) {
+function editRepair(d,p,toggle=false,alias=null) {
   const r=readiness(d), choices=[];
-  for(const probe of serviceAliases(r)) for(const [action,label] of Object.entries(repairActions)){
+  for(const probe of serviceAliases(r).filter(k=>!alias||k===alias)) for(const [action,label] of Object.entries(repairActions)){
     const service=action.startsWith("service_")?r.native?.[probe]?.service:null;
-    if(supports(r,probe,action,service) && !r.plans.some(x=>x.probe===probe && x.action===action && (x.service??null)===service)) choices.push([probe+"/"+action,probe+" · "+label+(service?" · "+service:"")]);
+    if((!alias||service) && supports(r,probe,action,service) && !r.plans.some(x=>x.probe===probe && x.action===action && (x.service??null)===service)) choices.push([probe+"/"+action,probe+" · "+label+(service?" · "+service:"")]);
   }
   const title=toggle?(p.enabled?"停用方案":"启用方案"):p?"编辑方案":"新建方案";
-  if(!p&&!choices.length) return sheet(title,[node("p","guide","所有可用动作均已建档，可返回启用现有方案。"),button("返回方案",()=>repairList(d))]);
+  if(!p&&!choices.length) return sheet(title,[node("p","guide","当前没有可新增的动作，请核对本机授权或启用匹配的已有方案。"),button("返回方案",()=>repairList(d))]);
   sheet(title,[
     p?facts([["当前方案",repairLabel(p)]]):field("服务与动作","target","",choices),
     !toggle && field("方案名称","name",p?.name || ""),

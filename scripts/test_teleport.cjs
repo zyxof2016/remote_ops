@@ -32,6 +32,12 @@ module.exports = async function ({
   assert.equal(profile.operator, "duty");
   assert(!JSON.stringify(work).includes("token_sha256"));
   assert.equal((await call(audit, "/workbench")).data.host_profiles.length, 0);
+  await click(p,"网关接入","#opsSummary");
+  await title(p,"网关接入检查");
+  assert((await p.locator("#fields").innerText()).includes("仅审计关联"));
+  assert.equal(await button(p,"配置身份映射").count(),0);
+  await proof(p,"qa-gateway");
+  await close(p);
   await click(p, "主机权限", "#actions");
   await title(p, "主机权限");
   await click(p, "申请审计关联");

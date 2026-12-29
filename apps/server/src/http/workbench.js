@@ -33,12 +33,14 @@ Object.assign(messages, {
   not_in_plan: "本次授权未包含该操作。",
   room_busy: "另一浏览器正在使用此会话。请离开原页面或等待 45 秒释放。",
   lease_expired: "在线授权已失效，请刷新后重新进入。",
+  service_case_open: "该探针仍有异常或未结工单，请在「故障处置」核对恢复并结单。",
+  service_reinspect: "请在探针恢复后重新巡检，再等待新心跳和健康采样。",
   ticket_used: "本次凭证已领取，请核对记录。",
   gateway_unavailable: "此设备未配置受审计终端网关。",
   already_processed: "已处理此请求，请刷新查看记录。",
   document_changed: "文档校验失败，已停止交付。",
 });
-const planLabel = (p) => (p.host ? "Teleport 审计关联" : p.actions.map((k) => workNames[k]).join("、") + (p.provider ? " · " + p.provider : ""));
+const planLabel = (p) => p.follow_service ? "主动维护 · 巡检、前后核验及工单跟踪" : (p.host ? "Teleport 审计关联" : p.actions.map((k) => workNames[k]).join("、") + (p.provider ? " · " + p.provider : ""));
 const docLabel = (d) => d.name + " · v" + d.revision + " · " + d.bytes + " B";
 const workPath = (a) => "/remote-sessions/" + encodeURIComponent(a.approval_id) + "/work";
 const workAction = (a, action, extra = {}) => api(workPath(a), { action, ...extra });
@@ -66,11 +68,12 @@ function pickPlan() {
     "remote",
   );
 }
-function requestPlan(d, quick = false) {
+function requestPlan(d, quick = false, follow = false) {
   const routes = terminalRoutes(d);
   const existing = remoteSessions(d).find(remoteOwn);
   if (existing) return review(existing);
-  const probes = (d.services || []).filter((s) => s.health === "healthy").map((s) => [s.target, s.target]);
+  const probes = (d.services || []).filter((s) => s.health === "healthy" && (!follow || !serviceIssues(d,s.target).total)).map((s) => [s.target, s.target]);
+  if (follow && (!remoteReady(d) || !probes.length)) return maintenanceCheck(d);
   const checks = node("div", "workChecks"),
     inputs = {};
   for (const [k, name] of Object.entries(workNames)) {
@@ -78,10 +81,10 @@ function requestPlan(d, quick = false) {
       input = node("input");
     input.type = "checkbox";
     input.name = k;
-    input.disabled =
+    input.disabled = follow ||
       (k === "maintenance" && !probes.length) ||
       (k === "terminal" && !routes.length);
-    input.checked = !input.disabled && (quick ? ["inspection","maintenance"] : ["overview", "metrics", "services", "maintenance"]).includes(k);
+    input.checked = follow ? ["inspection","maintenance"].includes(k) : !input.disabled && (quick ? ["inspection","maintenance"] : ["overview", "metrics", "services", "maintenance"]).includes(k);
     line.append(input, k === "terminal" && routes.length === 1 && routes[0].isolated && !input.disabled ? "隔离终端 · 录像" : name);
     checks.append(line);
     inputs[k] = input;
@@ -116,7 +119,7 @@ function requestPlan(d, quick = false) {
     ["60", "60 分钟"],
   ]);
   sheet(
-    "新建维护计划",
+    follow ? "主动维护 · 预约核验" : "新建维护计划",
     [
       facts([
         ["设备", d.name + " · " + d.asset_code],
@@ -125,18 +128,19 @@ function requestPlan(d, quick = false) {
       node(
         "p",
         "guide",
-        "可提前预约。复核和操作均须在截止前完成，操作时长从首次开始会话计时。维护只核验健康，现场变更和故障恢复各自按原流程授权。",
+        follow ? "无需故障即可预约。限定巡检和指定探针前后核验，不停服、不静默告警。维护期间若发生异常，处置须独立审批。告警恢复、工单结清并复巡后再验收。" :
+          "可提前预约。复核和操作均须在截止前完成，操作时长从首次开始会话计时。维护只核验健康，现场变更和故障恢复各自按原流程授权。",
       ),
-      checks,
+      !follow && checks,
       node("small","muted","巡检读取 Agent 最近上报的探针分类、耗时、连续异常次数及补报队列。旧版仅展示已有数据。"),
-      route,
+      !follow && route,
       !inputs.terminal.disabled &&
         routes.length === 1 && routes[0].isolated &&
         node("small", "muted", "终端只连接无特权隔离容器。独立网关登录后强制录像，断开即销毁环境。"),
-      inputs.terminal.disabled && node("small", "muted", "本设备尚未配置受审计终端网关。"),
+      !follow && inputs.terminal.disabled && node("small", "muted", "本设备尚未配置受审计终端网关。"),
       service,
       recovery,
-      file,
+      !follow && file,
       start,
       reviewMode,
       windowSize,
@@ -149,7 +153,7 @@ function requestPlan(d, quick = false) {
       [
         "提交计划",
         async (f, key) => {
-          const actions = Object.keys(inputs).filter((k) => inputs[k].checked && !inputs[k].disabled);
+          const actions = follow ? ["inspection","maintenance"] : Object.keys(inputs).filter((k) => inputs[k].checked && !inputs[k].disabled);
           if (!actions.length) throw Error("至少选择一项操作。");
           const starts = new Date(f.start).getTime(),
             end = starts + Number(f.window) * 3600000;
@@ -160,6 +164,7 @@ function requestPlan(d, quick = false) {
             starts_at: iso(starts),
             minutes: Number(f.minutes),
             actions,
+            ...(follow ? {follow_service:true} : {}),
             ...(f.reviewMode === "dual" ? { dual_review: true } : {}),
           };
           if (actions.includes("terminal") && f.provider !== "default") parameters.provider = f.provider;
@@ -279,6 +284,7 @@ async function stationSync(s, pulse = false) {
     if (!s.joined && s.consoleDialog?.getAttribute("aria-label") === "隔离终端") s.consoleDialog.close();
     if (
       !pulse ||
+      (s.tab === "plan" && data.session.parameters.follow_service && s.joined) ||
       prior !== data.session.state ||
       last !== data.events.length ||
       running !== s.running ||
@@ -426,7 +432,7 @@ function drawStation(s) {
   s.clockLabel = node("strong", "workTime");
   const controls = row(
     button("返回列表", () => change("remote")),
-    button("刷新会话", () => stationSync(s)),
+    button("刷新会话", async () => { if (p.follow_service) await refresh(); await stationSync(s); }),
     permitted && !live && doIt(s.room ? "重新进入" : "开始会话", "join"),
     valid && (own || orgRole("approver")) && endRemote(a),
   );
@@ -522,6 +528,7 @@ function drawStation(s) {
       ));
     }
     if (p.probe) {
+      if (p.follow_service) main.append(maintenanceProgress(d,s));
       main.append(
         node(
           "small",
@@ -727,7 +734,7 @@ function renderOpsSummary() {
   root.hidden = true;
   root.replaceChildren();
   if (view !== "remote") return;
-  const eligible = devices.filter(remoteAccess);
+  const eligible = devices.filter(d=>remoteAccess(d)||can("monitoring_admin",d));
   if (!eligible.length) return;
   const active = eligible.find((d) => d.device_id === focusAsset) ||
     eligible.find((d) => remoteSessions(d).some(remoteOwn)) || eligible.find(remoteReady) || eligible[0];
@@ -752,8 +759,8 @@ function renderOpsSummary() {
     pair("Agent " + (active.agent_version || "—"), (remoteReady(active) ? "可申请巡检" : labels[active.link]) + " · " + (labels[active.freshness] || "待采样")),
     pair("业务探针", probes.length ? healthy + " / " + probes.length + " 健康" : "暂无上报"),
     pair("审计终端",routes.map(routeLabel).join("、") || "无可用通道"),
-    pair("Teleport",workRooms?.host_profiles?.some((p)=>p.device_id===active.device_id) ? "仅审计关联" : "未授权主机访问"),
+    pair("Teleport",hostSummary(active)),
   );
-  root.append(summary, meta);
+  root.append(summary, meta, operationEntries(active,current));
   root.hidden = false;
 }

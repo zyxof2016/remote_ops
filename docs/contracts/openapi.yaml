@@ -3778,6 +3778,10 @@ paths:
                 properties:
                   now: {type: string, format: date-time}
                   isolated: {type: boolean, description: 当前账号对应的终端为隔离试点}
+                  protected_service_prefixes:
+                    type: array
+                    description: 服务授权配置预检使用的保护前缀，实际权限由设备管理员设置并由 Agent 复核。
+                    items: {type: string}
                   host_profiles:
                     type: array
                     items: {$ref: '#/components/schemas/TeleportProfile'}
@@ -6083,6 +6087,7 @@ components:
       required: [purpose, starts_at, minutes, actions]
       properties:
         purpose: {const: workbench}
+        follow_service: {type: boolean, description: 主动维护限定 inspection 与 maintenance 两项。跟踪绑定探针的服务异常与工单，验收要求告警恢复、已建工单关闭、重新巡检及新采样。}
         dual_review: {type: boolean, description: 高级主机审计关联由服务端强制双人复核}
         host:
           type: object
@@ -6115,6 +6120,7 @@ components:
       required: [purpose, starts_at, minutes, actions]
       properties:
         purpose: {const: workbench}
+        follow_service: {type: boolean, description: 主动维护限定 inspection 与 maintenance 两项。跟踪绑定探针的服务异常与工单，验收要求告警恢复、已建工单关闭、重新巡检及新采样。}
         dual_review: {type: boolean, description: 高级主机审计关联由服务端强制双人复核}
         host:
           allOf:

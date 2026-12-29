@@ -2,6 +2,42 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub const ALPN: &[u8] = b"ops-repair/1";
+/// Shared by the local registry and the commissioning form. The Agent always enforces it.
+pub const PROTECTED_SERVICE_PREFIXES: &[&str] = &[
+    "systemd",
+    "remote-ops",
+    "remoteops",
+    "dbus",
+    "polkit",
+    "ssh",
+    "sshd",
+    "nginx",
+    "mosquitto",
+    "postgresql",
+    "docker",
+    "containerd",
+    "networkmanager",
+    "networking",
+    "cron",
+    "winmgmt",
+    "eventlog",
+    "rpcss",
+    "dcomlaunch",
+    "mpssvc",
+    "windefend",
+    "wuauserv",
+    "lsass",
+    "samss",
+    "lanmanserver",
+    "dhcp",
+    "termservice",
+    "cryptsvc",
+    "securityhealthservice",
+    "sense",
+    "wscsvc",
+    "bfe",
+];
+
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {

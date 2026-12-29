@@ -44,6 +44,8 @@ module.exports = async function ({ login, url, button, click, item, title, close
     return devices.some((d) => remoteReady(d) && d.services?.some((s) => s.health === "healthy"));
   });
   await p.locator("nav button").filter({ hasText: "远程运维" }).click();
+  if (process.env.OPS_TEST_SERVICE)
+    return require("./test_operations.cjs")({login,p,reviewer,audit,button,click,item,title,close,call,url,until});
   if (process.env.OPS_TEST_TELEPORT)
     return require("./test_teleport.cjs")({
       login,

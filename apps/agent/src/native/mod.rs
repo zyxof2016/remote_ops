@@ -39,40 +39,6 @@ pub type Registry = BTreeMap<String, Binding>;
 fn permitted_name(s: &str) -> bool {
     let name = s.to_ascii_lowercase();
     let stem = name.strip_suffix(".service").unwrap_or(&name);
-    let protected = [
-        "systemd",
-        "remote-ops",
-        "remoteops",
-        "dbus",
-        "polkit",
-        "ssh",
-        "sshd",
-        "nginx",
-        "mosquitto",
-        "postgresql",
-        "docker",
-        "containerd",
-        "networkmanager",
-        "networking",
-        "cron",
-        "winmgmt",
-        "eventlog",
-        "rpcss",
-        "dcomlaunch",
-        "mpssvc",
-        "windefend",
-        "wuauserv",
-        "lsass",
-        "samss",
-        "lanmanserver",
-        "dhcp",
-        "termservice",
-        "cryptsvc",
-        "securityhealthservice",
-        "sense",
-        "wscsvc",
-        "bfe",
-    ];
     if stem.is_empty()
         || s.len() > 128
         || !s.as_bytes()[0].is_ascii_alphanumeric()
@@ -80,7 +46,9 @@ fn permitted_name(s: &str) -> bool {
         || !s
             .bytes()
             .all(|x| x.is_ascii_alphanumeric() || b"._-".contains(&x))
-        || protected.iter().any(|p| stem.starts_with(p))
+        || PROTECTED_SERVICE_PREFIXES
+            .iter()
+            .any(|p| stem.starts_with(p))
     {
         return false;
     }

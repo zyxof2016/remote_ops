@@ -40,6 +40,7 @@ function hostPermissions(selected) {
   for (const d of scope) {
     const profiles = rows.filter((h) => h.device_id === d.device_id);
     parts.push(node("strong", "sectionLabel", d.name + " · " + d.asset_code));
+    parts.push(row(button("网关接入检查", () => gatewayCheck(d))));
     if (!profiles.length) {
       parts.push(node("small", "muted", "暂无可见的 Teleport 身份映射。当前设备不能发起主机审计关联。"));
     }
@@ -185,4 +186,149 @@ function hostAudit(s, main) {
         ),
       );
   }
+}
+
+// A matching profile and a completed audit trail are different facts. Never
+// treat a sandbox, a launch URL or a lock notification as host access.
+const deviceProfiles = (d) => (workRooms?.host_profiles || []).filter((h) => h.device_id === d.device_id);
+function hostSummary(d) {
+  const profiles = deviceProfiles(d);
+  if (!profiles.length) return "未授权主机访问";
+  if (!profiles.some((h) => h.deployment_id === d.deployment_id)) return "部署已变更 · 请复核";
+  return profiles.some((h) => h.deployment_id === d.deployment_id && h.operator === me.user_id)
+    ? "仅审计关联"
+    : "无本人身份映射";
+}
+function gatewayCheck(d) {
+  const profiles = deviceProfiles(d).filter((h) => h.deployment_id === d.deployment_id);
+  const routes = terminalRoutes(d);
+  const sessions = remoteSessions(d)
+    .filter((a) => {
+      const h = a.parameters.host;
+      return (
+        h &&
+        a.reviewer &&
+        profiles.some((p) => Object.entries(p).every(([k, v]) => h[k] === v)) &&
+        (a.applicant === me.user_id || orgRole("approver") || can("auditor", d))
+      );
+    })
+    .sort((a, b) => Date.parse(b.parameters.starts_at) - Date.parse(a.parameters.starts_at));
+  const parts = [
+    node(
+      "p",
+      "guide",
+      "真实主机登录已禁用。这里核对当前设备、身份映射和已接收的审计证据。隔离终端与主机网关分开验收。",
+    ),
+    facts([
+      ["设备", d.asset_code],
+      ["当前部署", d.deployment_id],
+      ["隔离终端", routes.some((p) => p.isolated) ? "已配置 · 仅限容器" : "未配置"],
+      [
+        "外部审计通道",
+        routes
+          .filter((p) => !p.isolated)
+          .map((p) => p.id)
+          .join("、") || "无可见通道",
+      ],
+      ["Teleport 映射", hostSummary(d)],
+      ["操作人", me.user_id],
+      ["个人 MFA、结束及录像", sessions.length ? "请逐次核对下方记录" : "尚无本部署匹配的复核记录"],
+      ["在线强制撤权", "需在独立网关验收。平台撤权和锁事件不能证明连接已断开。"],
+    ]),
+    node("strong", "sectionLabel", "接入步骤"),
+    node(
+      "p",
+      "muted",
+      "1. 由网关管理员准备受信 HTTPS、个人账号与逐会话 MFA，确认指定节点、低权限登录身份、强制录像和在线撤权。",
+    ),
+    node(
+      "p",
+      "muted",
+      "2. 由部署管理员在服务端配置 OPS_TELEPORT_AUDIT，并核对新部署和个人映射。独立审计接收凭据只能通过受保护的配置交付。",
+    ),
+    node(
+      "p",
+      "muted",
+      "3. 由本人从主机权限申请审计关联。复核通过后，核对同一申请下每个会话的 MFA、结束、录像和锁定记录。",
+    ),
+  ];
+  for (const a of sessions.slice(0, 5)) {
+    parts.push(
+      row(
+        pair(a.ticket, a.parameters.host.user + " · " + time(a.parameters.starts_at)),
+        button("核对网关证据", () => openRemote(a, "audit")),
+      ),
+    );
+  }
+  parts.push(
+    sheetActions(
+      refreshRecord("重新检测", () => gatewayCheck(device(d.device_id))),
+      orgRole("security_admin") && d.deployment_id && button("配置身份映射", () => profileDraft(d)),
+      button("主机权限", () => hostPermissions(d), "primary"),
+    ),
+  );
+  sheet("网关接入检查 · " + d.asset_code, parts, [], "remote");
+}
+// Generate just a mapping for the administrator. No endpoint, secret,
+// arbitrary destination or policy change is sent from this form.
+function profileDraft(d) {
+  if (!orgRole("security_admin") || !d.deployment_id) return;
+  const fields = [
+    field("映射编号", "profile"),
+    field("Teleport 节点 UUID", "node_id"),
+    field("Remote Ops 个人账号", "operator"),
+    field("Teleport 个人账号", "user"),
+    field("受限的主机登录身份", "login"),
+    field("复核级别", "level", "routine", [
+      ["routine", "日常运维 · 单人复核"],
+      ["elevated", "高级维护 · 双人复核"],
+    ]),
+  ];
+  const out = node("code", "bindingDraft"),
+    status = node("small", "muted");
+  const copy = button(
+    "复制映射片段",
+    async () => {
+      await navigator.clipboard.writeText(out.textContent);
+      status.textContent = "已复制。由管理员复核后合并至服务端 profiles，当前权限未改变。";
+    },
+    "primary",
+  );
+  function update() {
+    const x = Object.fromEntries(fields.map((f) => [f.lastChild.name, f.lastChild.value.trim()]));
+    const ok =
+      [x.profile, x.operator, x.login].every((k) => /^[a-zA-Z0-9_-]{1,64}$/.test(k)) &&
+      !/^(root|administrator|system)$/i.test(x.login) &&
+      /^[a-zA-Z0-9_.@+-]{1,128}$/.test(x.user) &&
+      /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x.node_id) &&
+      !/^0+(-0+)+$/.test(x.node_id);
+    out.hidden = copy.disabled = !ok;
+    out.textContent = ok
+      ? JSON.stringify({ ...x, device_id: d.device_id, deployment_id: d.deployment_id })
+      : "";
+    status.textContent = ok
+      ? "已生成本部署的映射草稿。账号归属、节点和主机权限仍需网关管理员复核。"
+      : "请填写个人映射和有效节点 UUID，禁止特权登录身份。";
+  }
+  for (const f of fields) f.oninput = update;
+  update();
+  sheet(
+    "配置身份映射 · " + d.asset_code,
+    [
+      facts([
+        ["部署编号", d.deployment_id],
+        ["实际生效位置", "服务端 OPS_TELEPORT_AUDIT.profiles"],
+      ]),
+      node("p", "guide", "只在当前浏览器生成映射片段，不开通登录。请勿输入密码、密钥或验证码。"),
+      ...fields,
+      out,
+      status,
+      sheetActions(
+        button("返回网关检查", () => gatewayCheck(d)),
+        copy,
+      ),
+    ],
+    [],
+    "remote",
+  );
 }

@@ -875,6 +875,16 @@
       .remoteRecord small {display:block;margin-top:4px;color:#566e82;overflow-wrap:anywhere}
       .remoteProgress {width:100%;accent-color:#087d6d}
       #opsSummary{margin-bottom:18px;border-radius:15px;background:white;border:1px solid #d7e4e9;overflow:hidden}
+      .operationEntries{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:0 18px 18px}
+      .operationEntries .operationEntry{display:block;min-width:0;height:auto;text-align:left;padding:12px 14px;border:1px solid #d8e5eb;border-radius:10px;background:#fafcfd;color:#104f59;font-weight:650;white-space:normal;line-height:1.5}
+      .operationEntry small{display:block;color:#52677b;font-size:13px;font-weight:400;margin-top:3px;overflow-wrap:anywhere}
+      .operationEntry .attention{font-weight:650;color:#a43c00}
+      .operationEntries .operationEntry:hover{border-color:#3b9c93;background:#effaf8}
+      #sheetBody .operationEntries{padding:0;grid-template-columns:repeat(2,minmax(0,1fr))}
+      .operationProgress{border-inline-start:3px solid #008575;padding:10px 14px;background:#f3f8fa;border-radius:6px}
+      .operationProgress small{display:block;color:#405c72;margin:5px 0}
+      .bindingDraft{overflow-wrap:anywhere;white-space:pre-wrap}
+      @media(max-width:900px){.operationEntries{grid-template-columns:repeat(2,minmax(0,1fr));padding:0 12px 12px;gap:8px}.operationEntries .operationEntry{padding:10px}}
       .opsFocus,.inspectionRow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
       .opsFocus{padding:16px 20px;background:#eff7f8;border-bottom:1px solid #dbe9ed}
       .opsFocus label{display:flex;align-items:center;gap:12px;min-width:0;color:#29465d;font-weight:600}
