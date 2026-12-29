@@ -413,7 +413,14 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
                 import hashlib
                 extra = dict(connector, origin="https://second.invalid",
                              token=hashlib.sha256(("second/" + connector["token"]).encode()).hexdigest())
-                serve_env["OPS_ACCESS_PROVIDERS"] = json.dumps([{"id":"second","actors":["duty"],"gateway":extra}])
+                provider = {"id":"second","actors":["duty"],"gateway":extra}
+                if os.getenv("OPS_TEST_HOST_PUBLIC"):
+                    provider["host"] = {
+                        "deployment_id": device["OPS_DEPLOYMENT_ID"], "subject": "duty@example.test",
+                        "login": "diag", "role": "diagnose", "level": "elevated",
+                        "public_key": os.environ["OPS_TEST_HOST_PUBLIC"],
+                    }
+                serve_env["OPS_ACCESS_PROVIDERS"] = json.dumps([provider])
             serve_env["OPS_AUDITED_TERMINAL"] = json.dumps(connector)
             server = start(SERVER, "serve", env=serve_env)
             wait_for(ready, 35)
@@ -665,7 +672,7 @@ if __name__ == "__main__":
                 raise SystemExit("Missing executable in PATH: " + name)
     # Never inherit production auth, release, or data retention settings in a disposable fixture.
     for key in list(os.environ):
-        if key.startswith("OPS_") and key not in {"OPS_TMPDIR","OPS_TEST_TELEPORT","OPS_TEST_TERMINAL_ROOT","OPS_TEST_WORKBENCH_KEY","OPS_TEST_REMEDIATION","OPS_TEST_AUTO","OPS_TEST_VERSION","OPS_TEST_USER_SYSTEMD","OPS_TEST_WORKFLOW", "OPS_TEST_PREVIOUS_AGENT", "OPS_TEST_CLIENTS", "OPS_TEST_REQUESTS", "OPS_TEST_DEVICES", "OPS_TEST_SOAK_SECS", "OPS_TEST_TARGETS", "OPS_TEST_PROXY"}:
+        if key.startswith("OPS_") and key not in {"OPS_TMPDIR","OPS_TEST_HOST_PUBLIC","OPS_TEST_TELEPORT","OPS_TEST_TERMINAL_ROOT","OPS_TEST_WORKBENCH_KEY","OPS_TEST_REMEDIATION","OPS_TEST_AUTO","OPS_TEST_VERSION","OPS_TEST_USER_SYSTEMD","OPS_TEST_WORKFLOW", "OPS_TEST_PREVIOUS_AGENT", "OPS_TEST_CLIENTS", "OPS_TEST_REQUESTS", "OPS_TEST_DEVICES", "OPS_TEST_SOAK_SECS", "OPS_TEST_TARGETS", "OPS_TEST_PROXY"}:
             del os.environ[key]
     with tempfile.TemporaryDirectory(prefix="ops-demo-", dir=temp_parent()) as tmp, contextlib.ExitStack() as stack:
         try:

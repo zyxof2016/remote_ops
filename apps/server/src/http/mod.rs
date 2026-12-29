@@ -418,6 +418,8 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
                         "\n",
                         include_str!("operations.js"),
                         "\n",
+                        include_str!("host-gateway.js"),
+                        "\n",
                         include_str!("teleport.js"),
                         "\n",
                         include_str!("terminal.js"),

@@ -14,7 +14,7 @@ const isAutomatic = (a) => a.action === "rollout" && a.parameters.automatic;
 function approvalState(a) {
   if(a.state==="pending" && a.first_review)return "待复核";
   if(a.parameters?.host && a.state==="approved")return "关联已批准";
-  if(a.parameters?.host && a.state==="revoked" && a.reviewer)return "平台授权已结束";
+  if((a.parameters?.host || a.parameters?.host_access) && a.state==="revoked" && a.reviewer)return "平台授权已结束";
   if (a.action === "remote_session" && a.state === "approved") return "已授权";
   if (a.action === "remote_session" && a.state === "revoked") return a.reviewer ? "已结束" : "已撤回";
   if (a.consumed)
@@ -25,6 +25,8 @@ function approvalState(a) {
 function nextStep(a) {
   if (a.action === "remote_session") {
     if(a.first_review && a.state==="pending")return "初审已通过。还需另一位独立审批人复核。";
+    if (a.parameters.host_access) return a.state === "approved" ? "申请人须在独立网关验证个人 MFA，录像开启后才允许交接。" :
+      a.state === "pending" ? "请核对设备部署、受限角色和申请人身份。" : "平台已停止授权，请在在线会话核对网关断开与录像归档回执。";
     if(a.parameters.host)return "本申请仅用于关联审计。平台不会签发主机权限，外部登录和撤权请在 Teleport 中核验。";
     if (a.state === "pending") return "等待独立审批。批准后限申请人使用，截止时间固定。不会自动停服。";
     if (a.state === "approved") return "会话已授权。结束授权会立即阻止新诊断，已提交的工单仍需独立处理。";

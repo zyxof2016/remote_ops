@@ -27,7 +27,7 @@ const hostFields = (h) => [
   ["权限等级", tierLabel(h)],
   ...(h.request_id ? [["Teleport 申请", h.request_id]] : []),
 ];
-function hostPermissions(selected) {
+function teleportPermissions(selected) {
   const parts = [
     node(
       "p",
@@ -199,7 +199,7 @@ function hostSummary(d) {
     ? "仅审计关联"
     : "无本人身份映射";
 }
-function gatewayCheck(d) {
+function teleportCheck(d) {
   const profiles = deviceProfiles(d).filter((h) => h.deployment_id === d.deployment_id);
   const routes = terminalRoutes(d);
   const sessions = remoteSessions(d)

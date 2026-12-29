@@ -827,8 +827,9 @@ function review(a) {
   if (a.action === "remote_session" && p.purpose==="workbench") info.push(
     ["审批方式",p.dual_review?"双人复核":"单人复核"],...(a.first_review?[["初审人",a.first_review.reviewer],["初审意见",a.first_review.reason],["初审时间",time(a.first_review.at)]]:[]),
     ...(p.host?hostFields(p.host):[]),
+    ...(p.host_access ? hostPolicyFields(p.host_access) : []),
     ["范围",planLabel(p)],["计划从",time(p.starts_at)],["操作时长",p.minutes+" 分钟，首次进入起算，最晚至执行期限"],
-    ["部署编号",t.deployment_id],["执行限制",p.host?"仅关联审计，不授予主机访问权限":isolatedPlan(p)?"仅限无特权隔离容器，独立登录并强制录像，不能访问宿主机或外部网络。":p.gateway?"外部终端须独立登录并强制录像 · "+p.gateway:"仅执行勾选的操作，不自动停服"],
+    ["部署编号",t.deployment_id],["执行限制",p.host_access ? "本人 WebAuthn · 单次交接 · 强制录像 · 网关租约最多 5 秒 · "+p.gateway : p.host?"仅关联审计，不授予主机访问权限":isolatedPlan(p)?"仅限无特权隔离容器，独立登录并强制录像，不能访问宿主机或外部网络。":p.gateway?"外部终端须独立登录并强制录像 · "+p.gateway:"仅执行勾选的操作，不自动停服"],
     ...(p.follow_service?[["验收条件","跟踪指定探针的服务故障。处置独立审批，需恢复、结单及复巡。"]]:[]),
     ...(p.probe?[["核验探针",p.probe],["异常预案",p.recovery]]:[]),
     ...(p.document?[["维护文档",docLabel(p.document)],["SHA-256",p.document.sha256]]:[]));

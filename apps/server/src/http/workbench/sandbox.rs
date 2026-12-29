@@ -256,6 +256,7 @@ impl Gate {
             sha256,
             actor: Some(cfg.actor.clone()),
             recording_id: Some(self.rec.clone()),
+            proof: None,
         };
         let mut h = HeaderMap::new();
         h.insert("x-ops-gateway", gw.token.parse().map_err(io)?);

@@ -641,7 +641,7 @@ function render() {
   actions.replaceChildren(button("刷新", () => refresh(), "", "refresh"));
   if (view==="remote") {
     actions.append(button("主机权限",()=>hostPermissions(),"link"));
-    actions.append(button("在线会话 · "+(workRooms?.items.filter(r=>r.online).length||0),liveRooms,"","link"));
+    actions.append(button("在线会话 · "+(workRooms?.items.filter(r=>r.online).length||0)+(workRooms?.host_pending?.length?" · 待核验 "+workRooms.host_pending.length:""),liveRooms,"","link"));
     if(devices.some(remoteReady)) actions.append(button("新建维护计划",pickPlan,"primary","plus"));
   }
   if (view === "devices" && groups.some((g) => can("device_admin", g)))

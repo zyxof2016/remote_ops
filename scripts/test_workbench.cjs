@@ -5,7 +5,7 @@ const assert = require("node:assert/strict"),
   os = require("node:os"),
   path = require("node:path");
 const { spawnSync } = require("node:child_process");
-module.exports = async function ({ login, url, button, click, item, title, close, root, gatewayKey }) {
+module.exports = async function ({ login, url, button, click, item, title, close, root, gatewayKey, pair }) {
   const p = await login("duty", url + "#remote"),
     reviewer = await login("review"),
     audit = await login("observer");
@@ -44,6 +44,7 @@ module.exports = async function ({ login, url, button, click, item, title, close
     return devices.some((d) => remoteReady(d) && d.services?.some((s) => s.health === "healthy"));
   });
   await p.locator("nav button").filter({ hasText: "远程运维" }).click();
+  if (pair) return require("./test_host_gateway.cjs")({login,p,reviewer,audit,button,click,item,title,close,call,url,origin,gatewayKey,pair,station});
   if (process.env.OPS_TEST_SERVICE)
     return require("./test_operations.cjs")({login,p,reviewer,audit,button,click,item,title,close,call,url,until});
   if (process.env.OPS_TEST_TELEPORT)

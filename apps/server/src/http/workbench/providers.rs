@@ -3,6 +3,9 @@ use super::*;
 
 pub(super) trait AccessProvider: Send + Sync {
     fn gateway(&self) -> &Gateway;
+    fn host(&self) -> Option<&host::Policy> {
+        None
+    }
     fn permits(&self, actor: &str) -> bool;
     fn launch(&self) -> Value;
     fn replay(&self, recording: &str) -> String {
@@ -35,8 +38,12 @@ struct Named {
     id: String,
     actors: Vec<String>,
     gateway: Gateway,
+    host: Option<host::Policy>,
 }
 impl AccessProvider for Named {
+    fn host(&self) -> Option<&host::Policy> {
+        self.host.as_ref()
+    }
     fn gateway(&self) -> &Gateway {
         &self.gateway
     }
@@ -85,6 +92,13 @@ impl Registry {
         ensure!(items.len() <= 32, "too many providers");
         for p in items {
             p.gateway.validate()?;
+            if let Some(host) = &p.host {
+                host.validate()?;
+                ensure!(
+                    p.actors.len() == 1,
+                    "host gateway requires one personal operator"
+                );
+            }
             ensure!(
                 valid_id(&p.id)
                     && !matches!(
@@ -134,7 +148,11 @@ impl Registry {
                 sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM ops.devices WHERE org_id=$1 AND device_id=$2
                   AND ops.allowed(org_id,$3,'operator',group_id,device_id) AND ops.allowed(org_id,$3,'read',group_id,device_id))")
                     .bind(&u.org).bind(&g.device_id).bind(&u.user).fetch_one(&app.db).await? {
-                list.push(json!({"id":id,"device_id":g.device_id,"isolated":g.isolated()}));
+                let mut entry = json!({"id":id,"device_id":g.device_id,"isolated":g.isolated()});
+                if let Some(policy) = p.host() {
+                    entry["host_access"] = policy.snapshot();
+                }
+                list.push(entry);
             }
         }
         Ok(list)

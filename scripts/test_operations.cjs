@@ -40,17 +40,17 @@ module.exports = async function ({
   await title(admin, "网关接入检查");
   await click(admin, "配置身份映射");
   for (const [k, v] of Object.entries({
-    profile: "demo",
-    node_id: "da40a3e6-8f4f-496b-a284-a08a6a1c77ea",
+    provider: "demo",
+    role: "diagnostic",
     operator: "duty",
-    user: "qa",
+    subject: "qa",
     login: "root",
   }))
     await item(admin, k).fill(v);
   assert(await button(admin, "复制映射片段").isDisabled());
   await item(admin, "login").fill("maintainer");
   const profile = JSON.parse(await admin.locator(".bindingDraft").textContent());
-  assert(profile.deployment_id && profile.device_id && !profile.origin && !profile.token);
+  assert(profile.host.deployment_id && profile.gateway.device_id && !profile.gateway.origin && !profile.gateway.token);
   await close(admin);
   await entry(p, "故障处置");
   await title(p, "故障处置");

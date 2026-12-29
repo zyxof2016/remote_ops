@@ -12,9 +12,10 @@ const { once } = require("node:events");
 async function run() {
   const root = path.resolve(__dirname, "..");
   const gatewayKey = process.env.OPS_TEST_BENCH ? require("node:crypto").randomBytes(32).toString("hex") : "";
+  const pair = process.env.OPS_TEST_HOST ? require("node:crypto").generateKeyPairSync("ed25519") : null;
   const server = spawn("python3", ["-Bu", "scripts/demo.py", "--preview"], {
     cwd: root,
-    env: {...process.env, OPS_TEST_WORKBENCH_KEY:gatewayKey},
+    env: {...process.env, OPS_TEST_WORKBENCH_KEY:gatewayKey, OPS_TEST_HOST_PUBLIC:pair?.publicKey.export({format:"jwk"}).x},
     stdio: ["ignore", "pipe", "pipe"],
   });
   let browser;
@@ -68,7 +69,7 @@ async function run() {
     const title = (p, text) => p.locator("#caption").filter({ hasText: text }).waitFor();
     const close = (p) => p.locator("#close").click();
     if (gatewayKey) {
-      await require("./test_workbench.cjs")({login,url,button,click,item,title,close,root,gatewayKey});
+      await require("./test_workbench.cjs")({login,url,button,click,item,title,close,root,gatewayKey,pair});
       assert.deepEqual(errors, []);
       return;
     }

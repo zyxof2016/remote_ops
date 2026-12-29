@@ -333,6 +333,6 @@ function operationEntries(d, current) {
     maintenanceCheck(d),
   );
   entry("故障处置", q.total ? q.total + " 项待处理" : "无待办 · 查看结单", () => serviceCenter(d), !!q.total);
-  entry("网关接入", "核对身份和审计证据", () => gatewayCheck(d));
+  entry("网关接入", hostPending(d).length ? "有待核验回执" : "身份、MFA 与录像", () => gatewayCheck(d), !!hostPending(d).length);
   return root;
 }

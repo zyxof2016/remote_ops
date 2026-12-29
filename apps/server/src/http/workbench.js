@@ -22,6 +22,7 @@ Object.assign(remoteKinds, {
   receipt: "校验并签收",
   terminal: "签发终端凭证",
   redeem: "网关接入",
+  disconnected: "网关断开回执",
   recorded: "录像归档",
   recording: "查看录像",
 });
@@ -29,6 +30,7 @@ Object.assign(messages, {
   gateway_login_failed: "独立网关凭据无效，请核对后重试。",
   terminal_offline: "终端已断开或网关暂时不可用，请刷新工作台并核对录像状态。",
   recording_changed: "录像校验未通过，已拒绝回放。",
+  gateway_recording_unverified: "缺少完整归档回执，请在主机终端核对网关断开和录像状态。",
   inspection_pending: "请先执行一次设备巡检，再等待新的探针采样。",
   not_in_plan: "本次授权未包含该操作。",
   room_busy: "另一浏览器正在使用此会话。请离开原页面或等待 45 秒释放。",
@@ -40,7 +42,7 @@ Object.assign(messages, {
   already_processed: "已处理此请求，请刷新查看记录。",
   document_changed: "文档校验失败，已停止交付。",
 });
-const planLabel = (p) => p.follow_service ? "主动维护 · 巡检、前后核验及工单跟踪" : (p.host ? "Teleport 审计关联" : p.actions.map((k) => workNames[k]).join("、") + (p.provider ? " · " + p.provider : ""));
+const planLabel = (p) => p.host_access ? "主机终端 · " + p.provider + " · " + hostTier(p.host_access) : p.follow_service ? "主动维护 · 巡检、前后核验及工单跟踪" : (p.host ? "Teleport 审计关联" : p.actions.map((k) => workNames[k]).join("、") + (p.provider ? " · " + p.provider : ""));
 const docLabel = (d) => d.name + " · v" + d.revision + " · " + d.bytes + " B";
 const workPath = (a) => "/remote-sessions/" + encodeURIComponent(a.approval_id) + "/work";
 const workAction = (a, action, extra = {}) => api(workPath(a), { action, ...extra });
@@ -69,7 +71,7 @@ function pickPlan() {
   );
 }
 function requestPlan(d, quick = false, follow = false) {
-  const routes = terminalRoutes(d);
+  const routes = terminalRoutes(d).filter((r) => !r.host_access);
   const existing = remoteSessions(d).find(remoteOwn);
   if (existing) return review(existing);
   const probes = (d.services || []).filter((s) => s.health === "healthy" && (!follow || !serviceIssues(d,s.target).total)).map((s) => [s.target, s.target]);
@@ -137,7 +139,7 @@ function requestPlan(d, quick = false, follow = false) {
       !inputs.terminal.disabled &&
         routes.length === 1 && routes[0].isolated &&
         node("small", "muted", "终端只连接无特权隔离容器。独立网关登录后强制录像，断开即销毁环境。"),
-      !follow && inputs.terminal.disabled && node("small", "muted", "本设备尚未配置受审计终端网关。"),
+      !follow && inputs.terminal.disabled && node("small", "muted", "无普通终端通道。主机终端需在设备卡单独申请。"),
       service,
       recovery,
       !follow && file,
@@ -217,7 +219,7 @@ async function liveRooms() {
     node(
       "p",
       "guide",
-      "显示当前有权查看的会话。45 秒未收到工作台心跳即转为离线。离开不延长授权。Teleport 外部会话需另行确认断开。",
+      "显示当前有权查看的会话。45 秒未收到工作台心跳即转为离线。离开不延长授权。网关实际断开和录像归档请核对签名回执。",
     ),
   ];
   for (const r of info.items) {
@@ -235,6 +237,9 @@ async function liveRooms() {
         (orgRole("approver") || a.applicant === me.user_id) && endRemote(a),
       ),
     );
+  }
+  if (info.host_pending?.length) {
+    parts.push(node("strong","sectionLabel","主机终端 · 待核验回执"), ...info.host_pending.map(gatewayFollowup));
   }
   if (parts.length === 1) parts.push(node("p", "muted", "当前没有已开始的有效会话。"));
   parts.push(sheetActions(refreshRecord("刷新会话", liveRooms)));
@@ -338,14 +343,16 @@ function workClock(s) {
   const left = Math.max(0, Math.ceil((Date.parse(s.room?.deadline || a.redeem_by) - workTime()) / 1000));
   const start = Date.parse(a.parameters.starts_at);
   const waiting = start > workTime();
-  s.clockLabel.textContent =
+  const stage = hostProgress(s);
+  s.clockLabel.classList.toggle("awaitingDisconnect", !!stage && !issued(s,"recorded"));
+  s.clockLabel.textContent = stage || (
     a.state !== "approved"
       ? approvalState(a)
       : waiting
         ? "预约于 " + time(start)
         : s.room
           ? "剩余 " + Math.floor(left / 60) + " 分 " + (left % 60) + " 秒"
-          : "授权至 " + time(a.redeem_by);
+          : "授权至 " + time(a.redeem_by));
   if (a.state === "approved" && ((left === 0 && !s.expired) || (s.waiting && !waiting))) {
     s.expired = !left;
     s.waiting = waiting;
@@ -357,6 +364,7 @@ const issued = (s, k) => s.data.events.some((e) => e.details.kind === k);
 function stationStatus(s) {
   const a = s.data.session;
   if (a.state !== "approved") return approvalState(a);
+  if (a.parameters.host_access && issued(s,"disconnected")) return "网关已断开";
   if (s.expired) return "已过期";
   if (s.waiting) return "等待执行";
   if (s.running) return "在线";
@@ -433,7 +441,7 @@ function drawStation(s) {
   const controls = row(
     button("返回列表", () => change("remote")),
     button("刷新会话", async () => { if (p.follow_service) await refresh(); await stationSync(s); }),
-    permitted && !live && doIt(s.room ? "重新进入" : "开始会话", "join"),
+    permitted && !live && !(p.host_access && issued(s,"redeem")) && doIt(s.room ? "重新进入" : "开始会话", "join"),
     valid && (own || orgRole("approver")) && endRemote(a),
   );
   top.append(
@@ -452,12 +460,12 @@ function drawStation(s) {
   tabs.classList.add("remoteTabs");
   for (const [k, label] of [
     ["plan", "维护计划"],
-    ["terminal", p.host ? "主机审计" : "终端诊断"],
+    ["terminal", p.host ? "主机审计" : p.host_access ? "主机终端" : "终端诊断"],
     ["files", "文件交付"],
     ["service", "服务管理"],
     ["audit", "审计回放"],
   ]) {
-    if (p.host && (k === "files" || k === "service")) continue;
+    if ((p.host || p.host_access) && (k === "files" || k === "service")) continue;
     if (k === "terminal" && !p.host && !["terminal","overview","metrics","services"].some((action)=>p.actions.includes(action))) continue;
     const b = button(label, async () => {
       s.tab = k;
@@ -471,7 +479,7 @@ function drawStation(s) {
   const readyToIssue = !has("maintenance") || (issued(s, "begin") && !issued(s, "accept"));
   if (live && !readyToIssue && ["terminal", "files"].includes(s.tab) && !issued(s, "accept"))
     main.append(node("p", "guide", "交接凭证须在维护前检查通过后签发。请先进入「维护计划」。"));
-  if (!live)
+  if (!live && !(p.host_access && issued(s, "redeem")))
     main.append(
       node(
         "p",
@@ -495,6 +503,7 @@ function drawStation(s) {
       ...(p.dual_review ? [["first_review", "初审"]] : []),
       ["review", p.dual_review ? "终审" : "独立审批"],
       ["join", "进入会话"],
+      ...(p.host_access ? [["redeem","网关 MFA"],["disconnected","断开回执"],["recorded","归档验签"]] : []),
       ...(has("maintenance") ? [["begin", "维护前检查"]] : []),
       ...(has("inspection") ? [["inspect", "设备巡检"]] : []),
       ...(has("document") ? [["receipt", "文档签收"]] : []),
@@ -506,7 +515,8 @@ function drawStation(s) {
     main.append(
       steps,
       facts([
-        ["维护内容", a.reason],
+        [p.host_access ? "申请原因" : "维护内容", a.reason],
+        ...(p.host_access && !issued(s,"redeem") ? hostPolicyFields(p.host_access) : []),
         ["最早执行", time(p.starts_at)],
         ["最晚截止", time(a.redeem_by)],
         ["操作时长", p.minutes + " 分钟"],
@@ -519,6 +529,7 @@ function drawStation(s) {
         ...(p.document ? [["交付文件", docLabel(p.document)]] : []),
       ]),
     );
+    if (p.host_access && issued(s, "redeem")) hostReceipts(s, main);
     if (has("inspection")) {
       const last = events.findLast((e)=>e.details.kind==="inspect");
       if (last) main.append(inspectionPanel(last));
@@ -562,7 +573,7 @@ function drawStation(s) {
     if (live && (p.host || ["terminal","overview","metrics","services"].some(has)))
       main.append(
         row(
-          button(p.host ? "查看主机审计" : "查看诊断", () => {
+          button(p.host ? "查看主机审计" : p.host_access ? "进入主机终端" : "查看诊断", () => {
             s.tab = "terminal";
             drawStation(s);
           }),
@@ -604,7 +615,8 @@ function drawStation(s) {
       else if (live && readyToIssue)
         main.append(row(button("连接隔离终端", () => sandboxLogin(s), "primary")));
     } else if (has("terminal")) {
-      main.append(node("p", "guide", "独立登录 · 强制录像 · " + p.gateway));
+      if (p.host_access) hostReceipts(s, main);
+      main.append(node("p", "guide", (p.host_access ? "本人 WebAuthn · 5 秒租约上限" : "独立登录") + " · 强制录像 · " + p.gateway));
       if (live && readyToIssue && !issued(s, "redeem"))
         main.append(row(button("申请终端交接", () => handoff(s, "terminal"), "primary")));
     } else main.append(node("small", "muted", "外部终端未授权。仅提供选定的遥测快照。"));
@@ -662,7 +674,8 @@ function drawStation(s) {
     );
   } else {
     if (p.host) hostAudit(s, main);
-    else if (issued(s, "recorded") && isolatedPlan(p)) {
+    if (p.host_access) hostReceipts(s, main);
+    if (issued(s, "recorded") && isolatedPlan(p)) {
       main.append(
         row(
           button("查看终端录像", () => screenReplay(s), "primary"),
@@ -674,7 +687,12 @@ function drawStation(s) {
         row(
           button("打开网关录像", async () => {
             const v = await workAction(a, "recording");
-            if (station === s) window.open(v.url, "_blank", "noopener,noreferrer");
+            if (station !== s) return;
+            const link = node("a","primary","前往网关回放");
+            link.href = v.url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            sheet("网关录像",[node("p","guide","由独立网关再次验证查看权限并核对录像摘要。"),sheetActions(link)],[],"remote");
           }),
         ),
       );
@@ -745,11 +763,12 @@ function renderOpsSummary() {
   const todo = records.find(ownReview);
   const probes = active.services || [];
   const healthy = probes.filter((s)=>s.health==="healthy").length;
-  const routes = terminalRoutes(active);
+  const routes = terminalRoutes(active).filter((r) => !r.host_access);
   const summary = node("div","opsFocus");
   const actions = row(
     current ? current.state === "approved" ? button("打开工作台",()=>openRemote(current),"primary") : approvalButton(current) :
       remoteReady(active) && button("申请巡检",()=>requestPlan(active,true),"primary"),
+    button("主机终端",()=>gatewayCheck(active)),
     todo && button("复核申请",()=>review(todo)),
     records.length && button("历史记录",()=>remoteDesk(active)),
   );
@@ -759,7 +778,7 @@ function renderOpsSummary() {
     pair("Agent " + (active.agent_version || "—"), (remoteReady(active) ? "可申请巡检" : labels[active.link]) + " · " + (labels[active.freshness] || "待采样")),
     pair("业务探针", probes.length ? healthy + " / " + probes.length + " 健康" : "暂无上报"),
     pair("审计终端",routes.map(routeLabel).join("、") || "无可用通道"),
-    pair("Teleport",hostSummary(active)),
+    pair("主机终端",hostState(active)),
   );
   root.append(summary, meta, operationEntries(active,current));
   root.hidden = false;

@@ -155,7 +155,7 @@ function endRemote(a) {
         "结束授权",
         [
           pair(a.ticket, remoteScope(a)),
-          node("p", "guide", a.parameters.host ? "仅结束平台授权。请在独立网关撤销访问并核对会话结束记录。" : isolatedPlan(a.parameters) ? "停止终端交互并销毁本次隔离环境。归档后可在审计回放中查看录像。" : "立即停止新增诊断和现场确认，已有报告仍可查询。关联工单需单独跟进。"),
+          node("p", "guide", a.parameters.host_access ? "停止新连接和续租。网关必须在当前租约到期前断开，请在在线会话核对断开与归档回执。" : a.parameters.host ? "仅结束平台授权。请在独立网关撤销访问并核对会话结束记录。" : isolatedPlan(a.parameters) ? "停止终端交互并销毁本次隔离环境。归档后可在审计回放中查看录像。" : "立即停止新增诊断和现场确认，已有报告仍可查询。关联工单需单独跟进。"),
           reason(),
           sheetActions(button("返回会话", () => openRemote(a))),
         ],

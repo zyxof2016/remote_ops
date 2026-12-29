@@ -3774,7 +3774,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [now, gateway_device, isolated, providers, host_profiles, items]
+                required: [now, gateway_device, isolated, providers, host_profiles, host_pending, items]
                 properties:
                   now: {type: string, format: date-time}
                   isolated: {type: boolean, description: 当前账号对应的终端为隔离试点}
@@ -3782,6 +3782,21 @@ paths:
                     type: array
                     description: 服务授权配置预检使用的保护前缀，实际权限由设备管理员设置并由 Agent 复核。
                     items: {type: string}
+                  host_pending:
+                    type: array
+                    description: 最多 500 条已交接且尚未完成签名归档的主机终端记录。含已撤权和过期记录，按交接时间升序排列。
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, device_id, ticket, provider, revoked, deadline, reason]
+                      properties:
+                        id: {type: string}
+                        device_id: {type: string}
+                        ticket: {type: string}
+                        provider: {type: string}
+                        revoked: {type: boolean}
+                        deadline: {type: string, format: date-time}
+                        reason: {enum: [null, revoked, lease_expired, user_exit, recording_failed, gateway_error], description: 网关签名断开原因，null 表示尚未收到回执}
                   host_profiles:
                     type: array
                     items: {$ref: '#/components/schemas/TeleportProfile'}
@@ -3795,6 +3810,7 @@ paths:
                         id: {type: string}
                         device_id: {type: string}
                         isolated: {type: boolean}
+                        host_access: {$ref: '#/components/schemas/HostAccess'}
                   gateway_device: {type: [string, 'null']}
                   items:
                     type: array
@@ -3888,6 +3904,16 @@ paths:
                   text: {type: string}
                   isolated: {type: boolean}
                   sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  archive:
+                    type: object
+                    description: 主机通道返回已验签的归档声明，网关播放前仍须核对实际内容。
+                    additionalProperties: false
+                    required: [action, complete, bytes, sha256]
+                    properties:
+                      action: {const: recorded}
+                      complete: {const: true}
+                      bytes: {type: integer, minimum: 1}
+                      sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
                   header:
                     type: object
                     required: [version, cols, rows, started]
@@ -3990,7 +4016,7 @@ paths:
   /workbench/exchange:
     post:
       operationId: exchangeHandoff
-      summary: 现场收件工具或受审计网关兑换凭证。终端请求还须携带网关密钥。
+      summary: 现场收件工具或受审计网关后端兑换凭证。拒绝 Cookie 和 Origin。终端须携带网关密钥，主机通道另验签名回执。
       security: []
       parameters:
       - in: header
@@ -4005,7 +4031,7 @@ paths:
               required: [action, approval_id, device_id, deployment_id, token]
               additionalProperties: false
               properties:
-                action: {enum: [collect, receipt, redeem, authorize, recorded]}
+                action: {enum: [collect, receipt, redeem, authorize, disconnected, recorded]}
                 approval_id: {type: string}
                 device_id: {type: string}
                 deployment_id: {type: string}
@@ -4013,15 +4039,28 @@ paths:
                 sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
                 actor: {type: string}
                 recording_id: {type: string}
+                proof:
+                  type: string
+                  maxLength: 4096
+                  writeOnly: true
+                  description: 主机通道的 redeem、disconnected、recorded 必填。EdDSA 签名 JWT，绑定票据摘要、身份、部署、审批和本次录像。字段、时限及失败处理见 MAINTENANCE_SESSIONS.md。其他通道和 authorize 禁止传入。
               oneOf:
               - properties:
                   action: {enum: [collect, receipt]}
                 required: [sha256]
                 not:
-                  anyOf: [{required: [actor]}, {required: [recording_id]}]
+                  anyOf: [{required: [actor]}, {required: [recording_id]}, {required: [proof]}]
               - properties:
-                  action: {enum: [redeem, authorize, recorded]}
+                  action: {enum: [redeem, recorded]}
                 required: [actor, recording_id]
+              - properties:
+                  action: {const: authorize}
+                required: [actor, recording_id]
+                not: {required: [proof]}
+              - properties:
+                  action: {const: disconnected}
+                required: [actor, recording_id, proof]
+                not: {required: [sha256]}
       responses:
         '200':
           description: 文档仅首次领取返回正文，终端授权返回本次租约截止时间
@@ -4034,6 +4073,7 @@ paths:
                   accepted: {const: true}
                   text: {type: string}
                   valid_until: {type: string, format: date-time}
+                  duplicate: {type: boolean, description: 已接收相同签名回执，无新租约}
         default:
           description: 请求未通过校验或服务暂不可用
           content:
@@ -6080,6 +6120,18 @@ components:
         cluster: {type: string}
         origin: {type: string, format: uri}
         request_id: {type: string, format: uuid}
+    HostAccess:
+      type: object
+      description: 服务端冻结的个人主机权限，仅允许 terminal。高级强制双人复核并限制 5 分钟，日常最长 15 分钟。
+      additionalProperties: false
+      required: [deployment_id, subject, login, role, level, key_sha256]
+      properties:
+        deployment_id: {type: string}
+        subject: {type: string}
+        login: {type: string}
+        role: {type: string}
+        level: {enum: [routine, elevated]}
+        key_sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
     WorkInput:
       type: object
       description: 单一部署。两个截止时间相同，申请起最多 24 小时，首次进入后按分钟限时。maintenance 必须绑定探针和预案，document 必须绑定文档。
@@ -6122,6 +6174,7 @@ components:
         purpose: {const: workbench}
         follow_service: {type: boolean, description: 主动维护限定 inspection 与 maintenance 两项。跟踪绑定探针的服务异常与工单，验收要求告警恢复、已建工单关闭、重新巡检及新采样。}
         dual_review: {type: boolean, description: 高级主机审计关联由服务端强制双人复核}
+        host_access: {$ref: '#/components/schemas/HostAccess'}
         host:
           allOf:
           - {$ref: '#/components/schemas/TeleportProfile'}
