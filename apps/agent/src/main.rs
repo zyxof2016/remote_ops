@@ -390,12 +390,8 @@ async fn run(
             },
             _=sample.tick()=>{
                 if let Some((mut c,mut sampling))=collector.take(){
-                    // Establish the first CPU/network delta with two real readings
-                    // before the next normal tick. Per-slot first values win.
-                    if warming {
-                        sample.reset_after(Duration::from_millis(2700));
-                        warming=false;
-                    }
+                    sample.reset_after(collect::next_sample(now().timestamp_millis(),warming));
+                    warming=false;
                     let origin=session.tx.origin.clone();
                     let offline=!session.ready;
                     tasks.spawn_blocking(move||{
