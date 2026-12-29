@@ -8,7 +8,7 @@
 
 [Agent 自动升级与失败回退](docs/AGENT_AUTO_UPDATE.md) 包含存量迁移、审批、灰度放行、验签、健康验收及保护性回退。采样缓存和补报机制见[监控设计](docs/MONITORING.md)。
 
-[远程运维](docs/CONSOLE_ADMIN.md#远程运维) 可从一级菜单和台账进入，支持审批后的只读诊断、会话报告、现场停服核验、服务恢复工单和审计回放。[维护工作台](docs/MAINTENANCE_SESSIONS.md) 可预约并限定操作范围，支持在线监管、维护文档交付与外部审计网关对接。沿用现有 Agent，网关默认关闭。
+[远程运维](docs/CONSOLE_ADMIN.md#远程运维) 可从一级菜单和台账进入，支持审批后的只读诊断、会话报告、现场停服核验、服务恢复工单和审计回放。[维护工作台](docs/MAINTENANCE_SESSIONS.md) 可预约并限定操作范围，支持在线监管、维护文档交付与外部审计网关对接。也可在设备与控制台同机时验证[无特权隔离终端与录像回放](docs/MAINTENANCE_SESSIONS.md#控制台隔离终端试点)。沿用现有 Agent，网关默认关闭。
 
 ## 先选要做的事
 

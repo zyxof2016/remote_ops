@@ -8,6 +8,8 @@ use super::{
 use axum::extract::Path;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+#[cfg(unix)]
+pub(super) mod sandbox;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +18,31 @@ pub(super) struct Gateway {
     token: String,
     org_id: String,
     device_id: String,
+    #[cfg(unix)]
+    sandbox: Option<sandbox::Settings>,
+}
+impl Gateway {
+    fn isolated(&self) -> bool {
+        #[cfg(unix)]
+        return self.sandbox.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+    fn binding(&self) -> String {
+        if self.isolated() {
+            format!("{}/isolated", self.origin)
+        } else {
+            self.origin.clone()
+        }
+    }
+    fn eligible(&self, u: &User) -> bool {
+        #[cfg(unix)]
+        if let Some(config) = &self.sandbox {
+            return config.actor == u.user;
+        }
+        let _ = u;
+        true
+    }
 }
 pub(super) fn gateway() -> anyhow::Result<Option<Arc<Gateway>>> {
     let Some(raw) = std::env::var_os("OPS_AUDITED_TERMINAL") else {
@@ -25,6 +52,10 @@ pub(super) fn gateway() -> anyhow::Result<Option<Arc<Gateway>>> {
         raw.to_str()
             .ok_or_else(|| anyhow::anyhow!("invalid gateway config"))?,
     )?;
+    #[cfg(unix)]
+    if let Some(settings) = &g.sandbox {
+        settings.validate()?;
+    }
     let url = reqwest::Url::parse(&g.origin)?;
     ensure!(
         url.scheme() == "https"
@@ -139,7 +170,11 @@ pub(super) async fn prepare(
     let mut p = parse(body)?;
     p.validate(end)?;
     if p.has("terminal") {
-        p.gateway = Some(connector(app, &u.org, &t.device_id)?.origin.clone());
+        let gateway = connector(app, &u.org, &t.device_id)?;
+        if !gateway.eligible(u) {
+            return Err(Problem(403, "forbidden"));
+        }
+        p.gateway = Some(gateway.binding());
     }
     if let Some(input) = p.document.take() {
         let f: Upload = serde_json::from_value(input).map_err(|_| bad())?;
@@ -219,7 +254,7 @@ pub(super) async fn rooms(
     let target = app
         .gateway
         .as_ref()
-        .filter(|g| g.org_id == u.org)
+        .filter(|g| g.org_id == u.org && g.eligible(&u))
         .map(|g| &g.device_id);
     let gw = if let Some(dev) = target {
         read::get_device(&app, &u, dev).await.ok().map(|_| dev)
@@ -227,7 +262,7 @@ pub(super) async fn rooms(
         None
     };
     Ok(Json(
-        json!({"items":rows,"gateway_device":gw,"now":Utc::now()}),
+        json!({"items":rows,"gateway_device":gw,"isolated":gw.is_some() && app.gateway.as_ref().is_some_and(|g|g.isolated()),"now":Utc::now()}),
     ))
 }
 
@@ -380,9 +415,19 @@ pub(super) async fn work(
         Work::Recording {} => {
             plan.require("terminal")?;
             let g = connector(&app, &u.org, dev)?;
-            check(plan.gateway.as_ref() == Some(&g.origin))?;
+            check(plan.gateway.as_ref() == Some(&g.binding()))?;
             let rec:String=sqlx::query_scalar("SELECT recording_id::text FROM ops.work_tickets WHERE org_id=$1 AND approval_id=$2 AND kind='terminal' AND closed_at IS NOT NULL AND recording_id IS NOT NULL")
             .bind(&u.org).bind(&key).fetch_one(&mut *tx).await?;
+            #[cfg(unix)]
+            if let Some(sandbox) = &g.sandbox {
+                let sha: String = sqlx::query_scalar("SELECT details->'result'->>'sha256' FROM ops.audit_log
+                     WHERE org_id=$1 AND device_id=$2 AND action='work_event' AND details->>'kind'='recorded'
+                     AND details->>'approval_id'=$3 AND details->'result'->>'recording_id'=$4")
+                     .bind(&u.org).bind(dev).bind(&key).bind(&rec).fetch_one(&mut *tx).await?;
+                log(&mut tx, &u, &key, dev, &kind, json!({"recording_id":rec})).await?;
+                tx.commit().await?;
+                return sandbox.playback(&rec, &sha).await;
+            }
             result["url"] = json!(format!("{}/recordings/{}", g.origin, rec));
             evidence = json!({"recording_id":rec});
         }
@@ -434,8 +479,12 @@ pub(super) async fn work(
                     }
                     if kind == "terminal" {
                         let g = connector(&app, &u.org, dev)?;
-                        check(plan.gateway.as_ref() == Some(&g.origin))?;
-                        result["url"] = json!(format!("{}/launch", g.origin));
+                        check(plan.gateway.as_ref() == Some(&g.binding()))?;
+                        if g.isolated() {
+                            result["isolated"] = json!(true);
+                        } else {
+                            result["url"] = json!(format!("{}/launch", g.origin));
+                        }
                     }
                     evidence = issue(&mut tx, &u, &key, &kind, digest).await?;
                     result["until"] = evidence["until"].clone();
@@ -474,6 +523,15 @@ pub(super) async fn exchange(
     Extension(trace): Extension<Trace>,
     h: HeaderMap,
     Json(b): Json<Exchange>,
+) -> Api<Json<Value>> {
+    exchange_inner(&app, trace, &h, b, false).await
+}
+async fn exchange_inner(
+    app: &App,
+    trace: Trace,
+    h: &HeaderMap,
+    b: Exchange,
+    internal: bool,
 ) -> Api<Json<Value>> {
     let denied = || Problem(403, "invalid_ticket");
     check(
@@ -529,20 +587,24 @@ pub(super) async fn exchange(
     }
     let mut evidence = json!({"device_id":b.device_id,"deployment_id":b.deployment_id});
     if kind == "terminal" {
-        let g = connector(&app, &org, &b.device_id)?;
+        let g = connector(app, &org, &b.device_id)?;
         let rec = b
             .recording_id
             .as_deref()
             .filter(|s| valid_id(s))
             .ok_or_else(denied)?;
-        if !matches_secret(header(&h, "x-ops-gateway").unwrap_or(""), &g.token)
+        if g.isolated() != internal
+            || !matches_secret(header(h, "x-ops-gateway").unwrap_or(""), &g.token)
             || b.actor.as_deref() != Some(&actor)
-            || p.gateway.as_ref() != Some(&g.origin)
+            || p.gateway.as_ref() != Some(&g.binding())
             || (claimed && record.as_deref() != Some(rec))
         {
             return Err(denied());
         }
         evidence["recording_id"] = json!(rec);
+        if internal && b.action == "recorded" {
+            evidence["sha256"] = json!(b.sha256.as_deref().ok_or_else(denied)?);
+        }
     } else {
         let doc = p.document.as_ref().ok_or_else(denied)?;
         if b.recording_id.is_some()

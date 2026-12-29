@@ -24,6 +24,9 @@ Object.assign(remoteKinds, {
   recording: "查看录像",
 });
 Object.assign(messages, {
+  gateway_login_failed: "独立网关凭据无效，请核对后重试。",
+  terminal_offline: "终端已断开或网关暂时不可用，请刷新工作台并核对录像状态。",
+  recording_changed: "录像校验未通过，已拒绝回放。",
   not_in_plan: "本次授权未包含该操作。",
   room_busy: "另一浏览器正在使用此会话。请离开原页面或等待 45 秒释放。",
   lease_expired: "在线授权已失效，请刷新后重新进入。",
@@ -75,7 +78,7 @@ function requestPlan(d) {
       (k === "maintenance" && !probes.length) ||
       (k === "terminal" && workRooms?.gateway_device !== d.device_id);
     input.checked = !input.disabled && ["overview", "metrics", "services", "maintenance"].includes(k);
-    line.append(input, name);
+    line.append(input, k === "terminal" && workRooms?.isolated && !input.disabled ? "隔离终端 · 录像" : name);
     checks.append(line);
     inputs[k] = input;
   }
@@ -114,6 +117,9 @@ function requestPlan(d) {
         "可提前预约。复核和操作均须在截止前完成，操作时长从首次开始会话计时。维护只核验健康，现场变更和故障恢复各自按原流程授权。",
       ),
       checks,
+      !inputs.terminal.disabled &&
+        workRooms?.isolated &&
+        node("small", "muted", "终端只连接无特权隔离容器。独立网关登录后强制录像，断开即销毁环境。"),
       inputs.terminal.disabled && node("small", "muted", "本设备尚未配置受审计终端网关。"),
       service,
       recovery,
@@ -217,6 +223,7 @@ function stopStation(leave) {
   const s = station;
   if (!s) return;
   station = null;
+  s.consoleDialog?.close();
   clearInterval(s.clock);
   clearInterval(s.poll);
   if (leave && s.joined && me) workAction(s.data.session, "leave").catch(() => {});
@@ -253,6 +260,7 @@ async function stationSync(s, pulse = false) {
     s.running = !!s.room?.online;
     const active = wasJoined;
     s.joined = !!(s.joined && s.running && s.room?.mine && data.session.state === "approved");
+    if (!s.joined && s.consoleDialog?.getAttribute("aria-label") === "隔离终端") s.consoleDialog.close();
     if (
       !pulse ||
       prior !== data.session.state ||
@@ -324,6 +332,14 @@ function workClock(s) {
   }
 }
 const issued = (s, k) => s.data.events.some((e) => e.details.kind === k);
+function stationStatus(s) {
+  const a = s.data.session;
+  if (a.state !== "approved") return approvalState(a);
+  if (s.expired) return "已过期";
+  if (s.waiting) return "等待执行";
+  if (s.running) return "在线";
+  return s.room || issued(s, "join") ? "已离线" : "未进入";
+}
 const hexText = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
 async function handoff(s, kind) {
   const a = s.data.session,
@@ -401,11 +417,7 @@ function drawStation(s) {
   top.append(
     row(node("h2", "", d.name + " · " + d.asset_code), s.clockLabel),
     row(
-      node(
-        "small",
-        "",
-        a.ticket + "　/　" + (s.running ? "在线" : s.room ? "已离线" : "未进入") + "　/　" + labels[d.link],
-      ),
+      node("small", "", a.ticket + "　/　会话" + stationStatus(s) + "　/　设备" + labels[d.link]),
       controls,
     ),
   );
@@ -517,7 +529,7 @@ function drawStation(s) {
         ),
       );
   } else if (s.tab === "terminal") {
-    main.append(node("h3", "", "只读诊断"));
+    if (["overview", "metrics", "services"].some(has)) main.append(node("h3", "", "只读诊断"));
     const choices = ["overview", "metrics", "services"].filter(has);
     if (live)
       main.append(
@@ -534,8 +546,22 @@ function drawStation(s) {
           ),
         ),
       );
-    if (!choices.length) main.append(node("small", "muted", "本次没有诊断授权。"));
-    if (has("terminal")) {
+    if (!choices.length && !has("terminal")) main.append(node("small", "muted", "本次没有诊断授权。"));
+    if (isolatedPlan(p)) {
+      main.append(
+        node("h3", "", "隔离终端"),
+        node(
+          "p",
+          "guide",
+          "独立登录 · 屏幕全程录像 · 仅限本次批准的隔离容器。断开即销毁，不可访问宿主机和外部网络。",
+        ),
+      );
+      if (issued(s, "recorded")) main.append(row(button("查看终端录像", () => screenReplay(s), "primary")));
+      else if (issued(s, "redeem"))
+        main.append(node("small", "muted", "本次交接已使用。终端断开后请在审计回放中核对录像归档。"));
+      else if (live && readyToIssue)
+        main.append(row(button("连接隔离终端", () => sandboxLogin(s), "primary")));
+    } else if (has("terminal")) {
       main.append(node("p", "guide", "独立登录 · 强制录像 · " + p.gateway));
       if (live && readyToIssue && !issued(s, "redeem"))
         main.append(row(button("申请终端交接", () => handoff(s, "terminal"), "primary")));
@@ -593,7 +619,14 @@ function drawStation(s) {
       ),
     );
   } else {
-    if (issued(s, "recorded"))
+    if (issued(s, "recorded") && isolatedPlan(p)) {
+      main.append(
+        row(
+          button("查看终端录像", () => screenReplay(s), "primary"),
+          node("small", "muted", "屏幕录像 · 播放前核验 SHA-256"),
+        ),
+      );
+    } else if (issued(s, "recorded"))
       main.append(
         row(
           button("打开网关录像", async () => {

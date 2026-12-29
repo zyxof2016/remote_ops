@@ -1,4 +1,4 @@
-// All terminal output comes from approved, server-side telemetry snapshots.
+// Read-only diagnostics use approved telemetry snapshots. Isolated sessions use terminal.js.
 paths.remote = "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4";
 labels.remote_session = "远程运维授权";
 Object.assign(messages, {
@@ -153,7 +153,7 @@ function endRemote(a) {
         "结束授权",
         [
           pair(a.ticket, remoteScope(a)),
-          node("p", "guide", "立即停止新增诊断和现场确认，已有报告仍可查询。关联工单需单独跟进。"),
+          node("p", "guide", isolatedPlan(a.parameters) ? "停止终端交互并销毁本次隔离环境。归档后可在审计回放中查看录像。" : "立即停止新增诊断和现场确认，已有报告仍可查询。关联工单需单独跟进。"),
           reason(),
           sheetActions(button("返回会话", () => openRemote(a))),
         ],

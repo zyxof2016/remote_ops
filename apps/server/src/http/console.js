@@ -826,7 +826,7 @@ function review(a) {
     );
   if (a.action === "remote_session" && p.purpose==="workbench") info.push(
     ["范围",planLabel(p)],["计划从",time(p.starts_at)],["操作时长",p.minutes+" 分钟，首次进入起算，最晚至执行期限"],
-    ["部署编号",t.deployment_id],["执行限制",p.gateway?"外部终端须独立登录并强制录像 · "+p.gateway:"仅执行勾选的操作，不自动停服"],
+    ["部署编号",t.deployment_id],["执行限制",isolatedPlan(p)?"仅限无特权隔离容器，独立登录并强制录像，不能访问宿主机或外部网络。":p.gateway?"外部终端须独立登录并强制录像 · "+p.gateway:"仅执行勾选的操作，不自动停服"],
     ...(p.probe?[["核验探针",p.probe],["异常预案",p.recovery]]:[]),
     ...(p.document?[["维护文档",docLabel(p.document)],["SHA-256",p.document.sha256]]:[]));
   else if (a.action === "remote_session") info.push(

@@ -149,6 +149,70 @@ module.exports = async function ({ login, url, button, click, item, title, close
   await station("刷新会话");
   await p.locator("#station dd").filter({ hasText: "已签收" }).waitFor();
   await station("终端诊断");
+  if (process.env.OPS_TEST_TERMINAL_ROOT) {
+    await station("连接隔离终端");
+    await title(p, "登录隔离终端");
+    await item(p, "gatewayKey").fill("0".repeat(64));
+    await click(p, "登录并开始录像");
+    await p.locator("#sheetError").filter({ hasText: "独立网关凭据无效" }).waitFor();
+    await item(p, "gatewayKey").fill(gatewayKey);
+    await click(p, "登录并开始录像");
+    const tty = p.locator("dialog.ttyBox");
+    await tty.locator(".ttyState").filter({ hasText: "录像中" }).waitFor();
+    await tty.locator(".xterm-screen").click();
+    await p.keyboard.type("id -u", { delay: 30 });
+    await p.keyboard.press("Enter");
+    await p.keyboard.type("echo OPS_ISOLATED_42", { delay: 30 });
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(
+      () => document.querySelector(".ttyBox .xterm-rows")?.textContent.split("OPS_ISOLATED_42").length === 3,
+    );
+    assert(
+      (await tty.locator(".xterm-rows").textContent()).includes(String(process.getuid())) &&
+        process.getuid() > 0,
+    );
+    await close(reviewer);
+    await reviewer.goto(url + "#remote");
+    await reviewer.locator("#actions button").filter({ hasText: "在线会话" }).click();
+    await title(reviewer, "在线会话");
+    await click(reviewer, "结束授权");
+    await item(reviewer, "reason").fill("验证撤权时网关断开与录像归档");
+    await click(reviewer, "确认结束");
+    await title(reviewer, "已结束");
+    await tty
+      .locator(".ttyState")
+      .filter({ hasText: "已断开" })
+      .or(p.locator(".workTime").filter({ hasText: "已结束" }))
+      .first()
+      .waitFor();
+    if (await tty.isVisible()) await click(p, "关闭", ".ttyBox");
+    await station("审计回放");
+    await by("查看终端录像").waitFor();
+    await station("查看终端录像");
+    await click(p, "播放录像", ".ttyBox");
+    await click(p, "暂停录像", ".ttyBox");
+    await tty.locator(".ttySlider").evaluate((x) => {
+      x.value = x.max;
+      x.dispatchEvent(new Event("input"));
+    });
+    await p.waitForFunction(() =>
+      document.querySelector(".ttyBox .xterm-rows")?.textContent.includes("OPS_ISOLATED_42"),
+    );
+    await click(p, "关闭录像", ".ttyBox");
+    assert((await p.locator(".workHead").innerText()).includes("会话已结束"));
+    assert(!(await p.locator(".workHead").innerText()).includes("未进入"));
+    const playback = (await op(audit, "recording")).data;
+    const output = playback.frames.map(([_, b]) => Buffer.from(b, "base64").toString()).join("");
+    assert(output.includes("OPS_ISOLATED_42") && !output.includes(gatewayKey));
+    assert.equal(playback.end.reason, "authorization_ended");
+    const ev = (await call(audit, route + "/events")).data.events;
+    assert(!JSON.stringify(ev).includes(gatewayKey));
+    assert.equal(ev.find((e) => e.details.kind === "recorded").details.result.sha256, playback.sha256);
+    console.log(
+      "PASS gateway authentication, live interaction, revocation, restricted archive, replay and closed status",
+    );
+    return;
+  }
   await station("申请终端交接");
   const u = new URL(await p.locator('#sheet a[target="_blank"]').getAttribute("href"));
   assert.equal(u.origin, "https://gateway.invalid");

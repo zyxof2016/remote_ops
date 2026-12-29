@@ -374,7 +374,18 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
         .route("/approvals", get(approvals::list).post(approvals::create))
         .route("/approvals/{id}", get(approvals::detail))
         .route("/approvals/{id}/decision", post(approvals::decide))
-        .route("/approvals/{id}/revoke", post(approvals::revoke))
+        .route("/approvals/{id}/revoke", post(approvals::revoke));
+    #[cfg(unix)]
+    let routes = routes
+        .route(
+            "/remote-sessions/{id}/sandbox",
+            post(workbench::sandbox::operate),
+        )
+        .route(
+            "/workbench/terminal/{asset}",
+            get(workbench::sandbox::asset),
+        );
+    let routes = routes
         .layer(DefaultBodyLimit::max(196608))
         .layer(middleware::from_fn_with_state(app.clone(), guard));
     Ok(Router::new()
@@ -399,6 +410,8 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
                         include_str!("remote.js"),
                         "\n",
                         include_str!("workbench.js"),
+                        "\n",
+                        include_str!("terminal.js"),
                         "\n",
                         include_str!("tracking.js"),
                         "\n",

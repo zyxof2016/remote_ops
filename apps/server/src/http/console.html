@@ -902,6 +902,16 @@
       .workSteps span.done{background:#dcf6ec;color:#05664d}
       .workSide .remoteRecord{font-size:13px}
       @media(max-width:970px){.workBody{grid-template-columns:minmax(0,1fr)}.workHead,.workPane,.workSide{padding:14px}.workPane .row{gap:7px}}
+      .ttyBox {width:min(880px,96vw);max-height:95dvh;padding:0;border:0;border-radius:14px;color:#113549;background:#fff;box-shadow:0 22px 65px #10263745}
+      .ttyBox::backdrop{background:#0c253984;backdrop-filter:blur(3px)}
+      .ttyBox header,.ttyBox>.row{display:flex;align-items:center;justify-content:space-between;padding:16px 22px;gap:12px;flex-wrap:wrap}
+      .ttyBox header{font-size:18px;padding-bottom:6px}
+      .ttyState{font-size:13px;color:#086758;background:#e0f5ed;border-radius:8px;padding:6px 12px}
+      .ttyDetails{padding:0 22px 16px;color:#546e81;font-size:13px;overflow-wrap:anywhere}
+      .ttyDisplay{background:#102637;overflow:auto;padding:16px 20px;max-height:60dvh}
+      .ttyDisplay .xterm{width:max-content}
+      .ttyBox .ttySlider{min-width:100px;flex:1;accent-color:#08786d}
+      .ttyBox select{width:86px}
     </style>
     <script src="/console.js" defer></script>
   </head>

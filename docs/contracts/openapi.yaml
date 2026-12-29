@@ -3699,9 +3699,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [now, gateway_device, items]
+                required: [now, gateway_device, isolated, items]
                 properties:
                   now: {type: string, format: date-time}
+                  isolated: {type: boolean, description: 当前账号对应的终端为隔离试点}
                   gateway_device: {type: [string, 'null']}
                   items:
                     type: array
@@ -3759,6 +3760,23 @@ paths:
                   deadline: {type: string, format: date-time}
                   until: {type: string, format: date-time}
                   text: {type: string}
+                  isolated: {type: boolean}
+                  sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  header:
+                    type: object
+                    required: [version, cols, rows, started]
+                    properties:
+                      version: {const: 1}
+                      cols: {type: integer}
+                      rows: {type: integer}
+                      started: {type: string, format: date-time}
+                  frames: {$ref: '#/components/schemas/TerminalFrames'}
+                  end:
+                    type: object
+                    required: [duration_ms, reason]
+                    properties:
+                      duration_ms: {type: integer, minimum: 0}
+                      reason: {type: string}
                   url: {type: string, format: uri}
         default:
           description: 请求未通过校验或服务暂不可用
@@ -3766,6 +3784,83 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /workbench/terminal/{asset}:
+    get:
+      operationId: readTerminalAsset
+      summary: 获取经摘要校验的隔离终端组件
+      parameters:
+      - name: asset
+        in: path
+        required: true
+        schema: {enum: [xterm.css, xterm.js]}
+      responses:
+        '200':
+          description: 登录后按需加载
+          content:
+            text/javascript:
+              schema: {type: string}
+            text/css:
+              schema: {type: string}
+        default:
+          description: 未启用或校验失败
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+  /remote-sessions/{id}/sandbox:
+    post:
+      operationId: operateIsolatedTerminal
+      summary: 仅限绑定的隔离终端。按序提交，超时不自动重放输入。
+      parameters:
+      - $ref: '#/components/parameters/id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                required: [action, token, credential]
+                properties:
+                  action: {const: start}
+                  token: {type: string, writeOnly: true, pattern: '^[a-f0-9]{64}$'}
+                  credential: {type: string, writeOnly: true, pattern: '^[a-f0-9]{64}$'}
+              - type: object
+                additionalProperties: false
+                required: [action, recording, offset, sequence, input]
+                properties:
+                  action: {const: step}
+                  recording: {type: string}
+                  offset: {type: integer, minimum: 0, description: 已接收帧数}
+                  sequence: {type: integer, minimum: 0, description: 从 0 开始，后续使用 next}
+                  input: {type: string, writeOnly: true, description: 最多 1024 字节，可为空}
+              - type: object
+                additionalProperties: false
+                required: [action, recording]
+                properties:
+                  action: {const: close}
+                  recording: {type: string}
+      responses:
+        '200':
+          description: 启动后返回录像标识和尺寸，交互返回下一序号和增量帧，断开返回 closed。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recording: {type: string}
+                  cols: {type: integer}
+                  rows: {type: integer}
+                  frames: {$ref: '#/components/schemas/TerminalFrames'}
+                  next: {type: integer}
+                  closed: {type: boolean}
+        default:
+          description: 登录、授权、序号校验失败或终端不可用
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
   /workbench/exchange:
     post:
       operationId: exchangeHandoff
@@ -5833,6 +5928,16 @@ components:
           probe:
             $ref: '#/components/schemas/Id'
           service: {type: string, maxLength: 128}
+    TerminalFrames:
+      type: array
+      maxItems: 8192
+      items:
+        type: array
+        minItems: 2
+        maxItems: 2
+        prefixItems:
+        - {type: integer, minimum: 0, description: 距录像开始的毫秒数}
+        - {type: string, contentEncoding: base64, description: 终端屏幕输出字节}
     WorkInput:
       type: object
       description: 单一部署。两个截止时间相同，申请起最多 24 小时，首次进入后按分钟限时。maintenance 必须绑定探针和预案，document 必须绑定文档。
