@@ -3688,6 +3688,68 @@ paths:
           $ref: '#/components/responses/E429'
         '503':
           $ref: '#/components/responses/E503'
+  /teleport/audit:
+    post:
+      operationId: acceptTeleportEvidence
+      summary: 独立 Teleport 审计导出器投递会话元数据，不能授予登录权限
+      security: []
+      parameters:
+      - in: header
+        name: X-Ops-Teleport
+        required: true
+        schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cluster_name, event, uid, sid, time]
+              properties:
+                cluster_name: {type: string}
+                event: {enum: [session.start, session.end, session.upload]}
+                uid: {type: string, format: uuid}
+                sid: {type: string, format: uuid}
+                time: {type: string, format: date-time}
+                user: {type: string}
+                login: {type: string}
+                server_id: {type: string, format: uuid}
+                success: {const: true}
+                access_requests: &teleportRequests
+                  type: array
+                  minItems: 1
+                  maxItems: 1
+                  items: {type: string, format: uuid}
+                identity:
+                  type: object
+                  properties:
+                    access_requests: *teleportRequests
+              if:
+                properties:
+                  event: {const: session.start}
+              then:
+                required: [user, login, server_id]
+                anyOf:
+                - required: [access_requests]
+                - required: [identity]
+                  properties:
+                    identity: {type: object, required: [access_requests]}
+      responses:
+        '200':
+          description: 已接收，重复投递不会生成新的审计记录
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, duplicate]
+                properties:
+                  accepted: {const: true}
+                  duplicate: {type: boolean}
+        default:
+          description: 导出器未启用、认证失败、范围错配、事件冲突或等待开始事件
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
   /workbench:
     get:
       operationId: listWorkRooms
@@ -3699,10 +3761,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [now, gateway_device, isolated, items]
+                required: [now, gateway_device, isolated, host_profiles, items]
                 properties:
                   now: {type: string, format: date-time}
                   isolated: {type: boolean, description: 当前账号对应的终端为隔离试点}
+                  host_profiles:
+                    type: array
+                    items: {$ref: '#/components/schemas/TeleportProfile'}
                   gateway_device: {type: [string, 'null']}
                   items:
                     type: array
@@ -3736,6 +3801,12 @@ paths:
           application/json:
             schema:
               oneOf:
+              - type: object
+                additionalProperties: false
+                required: [action, sid]
+                properties:
+                  action: {const: teleport_replay}
+                  sid: {type: string, format: uuid}
               - type: object
                 additionalProperties: false
                 required: [action]
@@ -5938,6 +6009,22 @@ components:
         prefixItems:
         - {type: integer, minimum: 0, description: 距录像开始的毫秒数}
         - {type: string, contentEncoding: base64, description: 终端屏幕输出字节}
+    TeleportProfile:
+      type: object
+      additionalProperties: false
+      required: [profile, device_id, deployment_id, node_id, operator, user, login, level, cluster, origin]
+      properties:
+        profile: {type: string}
+        device_id: {type: string}
+        deployment_id: {type: string}
+        node_id: {type: string, format: uuid}
+        operator: {type: string}
+        user: {type: string}
+        login: {type: string}
+        level: {enum: [routine, elevated]}
+        cluster: {type: string}
+        origin: {type: string, format: uri}
+        request_id: {type: string, format: uuid}
     WorkInput:
       type: object
       description: 单一部署。两个截止时间相同，申请起最多 24 小时，首次进入后按分钟限时。maintenance 必须绑定探针和预案，document 必须绑定文档。
@@ -5945,13 +6032,21 @@ components:
       required: [purpose, starts_at, minutes, actions]
       properties:
         purpose: {const: workbench}
+        dual_review: {type: boolean, description: 高级主机审计关联由服务端强制双人复核}
+        host:
+          type: object
+          additionalProperties: false
+          required: [profile, request_id]
+          properties:
+            profile: {type: string}
+            request_id: {type: string, format: uuid}
         starts_at: {type: string, format: date-time}
         minutes: {type: integer, minimum: 5, maximum: 60}
         actions:
           type: array
           minItems: 1
           uniqueItems: true
-          items: {enum: [overview, metrics, services, maintenance, document, terminal]}
+          items: {enum: [overview, metrics, services, maintenance, document, terminal, teleport]}
         probe: {type: string}
         recovery: {type: string, minLength: 1, maxLength: 240}
         document:
@@ -5968,13 +6063,18 @@ components:
       required: [purpose, starts_at, minutes, actions]
       properties:
         purpose: {const: workbench}
+        dual_review: {type: boolean, description: 高级主机审计关联由服务端强制双人复核}
+        host:
+          allOf:
+          - {$ref: '#/components/schemas/TeleportProfile'}
+          - {type: object, required: [request_id]}
         starts_at: {type: string, format: date-time}
         minutes: {type: integer, minimum: 5, maximum: 60}
         actions:
           type: array
           minItems: 1
           uniqueItems: true
-          items: {enum: [overview, metrics, services, maintenance, document, terminal]}
+          items: {enum: [overview, metrics, services, maintenance, document, terminal, teleport]}
         probe: {type: string}
         recovery: {type: string, minLength: 1, maxLength: 240}
         document:
@@ -6487,6 +6587,14 @@ components:
           $ref: '#/components/schemas/Id'
         applicant:
           $ref: '#/components/schemas/Id'
+        first_review:
+          type: object
+          additionalProperties: false
+          required: [reviewer, reason, at]
+          properties:
+            reviewer: {type: string}
+            reason: {type: string}
+            at: {type: string, format: date-time}
         reviewer:
           $ref: '#/components/schemas/Id'
         review_note:

@@ -13,6 +13,7 @@ mod register;
 mod release;
 mod remote;
 pub(crate) mod repair;
+mod teleport;
 mod workbench;
 mod workflow;
 use anyhow::ensure;
@@ -50,6 +51,7 @@ struct App {
     origin: String,
     passwords: Arc<tokio::sync::Semaphore>,
     enrollment: Option<Arc<enrollment::Settings>>,
+    teleport: Option<Arc<teleport::Settings>>,
     gateway: Option<Arc<workbench::Gateway>>,
 }
 #[derive(Clone)]
@@ -121,6 +123,7 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
     let result = if (matches!(
         path,
         "/workbench/exchange"
+            | "/teleport/audit"
             | "/auth/login"
             | "/auth/activate"
             | "/enrollment/redeem"
@@ -259,6 +262,7 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
     }
     let enrollment = enrollment::settings(&origin)?;
     let app = App {
+        teleport: teleport::settings()?,
         gateway: workbench::gateway()?,
         enrollment,
         scrape_token,
@@ -287,6 +291,7 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
         )
         .route("/remediation", get(repair::list).post(repair::save))
         .route("/incidents/{id}", post(incidents::change))
+        .route("/teleport/audit", post(teleport::ingest))
         .route("/workbench", get(workbench::rooms))
         .route("/workbench/exchange", post(workbench::exchange))
         .route("/remote-sessions/{id}/work", post(workbench::work))
@@ -410,6 +415,8 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
                         include_str!("remote.js"),
                         "\n",
                         include_str!("workbench.js"),
+                        "\n",
+                        include_str!("teleport.js"),
                         "\n",
                         include_str!("terminal.js"),
                         "\n",

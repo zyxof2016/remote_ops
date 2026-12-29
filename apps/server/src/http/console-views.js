@@ -640,6 +640,7 @@ function render() {
   const actions = $("actions");
   actions.replaceChildren(button("刷新", () => refresh(), "", "refresh"));
   if (view==="remote") {
+    actions.append(button("主机权限",()=>hostPermissions(),"link"));
     actions.append(button("在线会话 · "+(workRooms?.items.filter(r=>r.online).length||0),liveRooms,"","link"));
     if(devices.some(remoteReady)) actions.append(button("新建维护计划",pickPlan,"primary","plus"));
   }
@@ -872,7 +873,7 @@ function draw() {
       add(
         pair(labels[a.action], a.ticket),
         a.applicant,
-        a.reviewer || "—",
+        a.first_review ? reviewLabel(a) : a.reviewer || "—",
         time(a.redeem_by),
         badge(a.consumed ? "active" : a.state, approvalState(a)),
         approvalButton(a),

@@ -87,6 +87,10 @@ pub(super) struct Plan {
     starts_at: DateTime<Utc>,
     minutes: i32,
     actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dual_review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     probe: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,8 +144,11 @@ impl Plan {
                             | "maintenance"
                             | "document"
                             | "terminal"
+                            | "teleport"
                     ) && !self.actions[..i].contains(k)
                 })
+                && self.has("teleport") == self.host.is_some()
+                && (!self.has("teleport") || self.actions.len() == 1)
                 && self.has("document") == self.document.is_some()
                 && self.gateway.is_none()
                 && self.has("maintenance") == self.probe.is_some()
@@ -169,6 +176,11 @@ pub(super) async fn prepare(
 ) -> Api<Value> {
     let mut p = parse(body)?;
     p.validate(end)?;
+    if let Some(host) = p.host.take() {
+        let grant = teleport::prepare(tx, app, u, t, host, p.minutes).await?;
+        p.dual_review |= grant["level"] == "elevated";
+        p.host = Some(grant);
+    }
     if p.has("terminal") {
         let gateway = connector(app, &u.org, &t.device_id)?;
         if !gateway.eligible(u) {
@@ -222,7 +234,26 @@ fn unavailable() -> Problem {
     Problem(409, "approval_unavailable")
 }
 
+pub(super) async fn check_first(tx: &mut Tx, org: &str, a: &Value) -> Api<()> {
+    if a["parameters"]["dual_review"] == true {
+        let first = a["first_review"]["reviewer"]
+            .as_str()
+            .ok_or_else(unavailable)?;
+        if a["applicant"] == first
+            || a["reviewer"] == first
+            || !sqlx::query_scalar::<_, bool>("SELECT ops.allowed($1,$2,'approver',NULL,NULL)")
+                .bind(org)
+                .bind(first)
+                .fetch_one(&mut **tx)
+                .await?
+        {
+            return Err(unavailable());
+        }
+    }
+    Ok(())
+}
 pub(super) async fn lease(tx: &mut Tx, u: &User, a: &Value) -> Api<()> {
+    check_first(tx, &u.org, a).await?;
     let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.work_rooms r JOIN ops.approvals a USING(org_id,approval_id)
      WHERE r.org_id=$1 AND r.approval_id=$2 AND r.login_digest=$3 AND a.applicant=$4 AND a.state='approved'
      AND r.seen_at>clock_timestamp()-interval '45s' AND least(r.deadline,a.redeem_by)>clock_timestamp()
@@ -242,6 +273,10 @@ pub(super) async fn rooms(
         'mine',r.login_digest IS NOT DISTINCT FROM $3::text,
         'online',coalesce(r.seen_at>now()-interval '45s' AND s.digest IS NOT NULL AND a.state='approved'
         AND least(r.deadline,a.redeem_by)>now() AND ops.allowed(a.org_id,a.reviewer,'approver',NULL,NULL)
+        AND (a.scope->'parameters'->>'dual_review' IS DISTINCT FROM 'true' OR EXISTS(
+          SELECT 1 FROM ops.audit_log e WHERE e.org_id=a.org_id AND e.device_id=d.device_id AND e.action='work_event'
+          AND e.details->>'approval_id'=a.approval_id AND e.details->>'kind'='first_review'
+          AND ops.allowed(a.org_id,e.actor_id,'approver',NULL,NULL)))
         AND ops.allowed(a.org_id,a.applicant,'operator',d.group_id,d.device_id),false))
       FROM ops.work_rooms r JOIN ops.approvals a USING(org_id,approval_id)
       JOIN ops.approval_items i USING(org_id,approval_id) JOIN ops.devices d USING(org_id,device_id)
@@ -262,7 +297,7 @@ pub(super) async fn rooms(
         None
     };
     Ok(Json(
-        json!({"items":rows,"gateway_device":gw,"isolated":gw.is_some() && app.gateway.as_ref().is_some_and(|g|g.isolated()),"now":Utc::now()}),
+        json!({"items":rows,"host_profiles":teleport::profiles(&app,&u).await?,"gateway_device":gw,"isolated":gw.is_some() && app.gateway.as_ref().is_some_and(|g|g.isolated()),"now":Utc::now()}),
     ))
 }
 
@@ -278,6 +313,7 @@ pub(super) enum Work {
     Document { digest: String },
     Terminal { digest: String },
     Recording {},
+    TeleportReplay { sid: String },
 }
 async fn join(tx: &mut Tx, u: &User, key: &str, p: &Plan) -> Api<Value> {
     // A fresh lease must never reactivate a previous handoff, even in the
@@ -388,7 +424,10 @@ pub(super) async fn work(
     let kind = json!(&op)["action"].as_str().ok_or_else(bad)?.to_owned();
     let mut result = json!({});
     let mut evidence = json!({});
-    let observe = matches!(op, Work::Preview {} | Work::Recording {});
+    let observe = matches!(
+        op,
+        Work::Preview {} | Work::Recording {} | Work::TeleportReplay { .. }
+    );
     if !observe && a["applicant"] != u.user {
         return Err(Problem(403, "forbidden"));
     }
@@ -411,6 +450,11 @@ pub(super) async fn work(
             plan.require("document")?;
             result["text"] = json!(text(&mut tx, &u.org, t, &plan).await?);
             evidence = json!(plan.document);
+        }
+        Work::TeleportReplay { ref sid } => {
+            plan.require("teleport")?;
+            result = teleport::replay(&mut tx, &app, &u, &a, sid).await?;
+            evidence = json!({"sid":sid});
         }
         Work::Recording {} => {
             plan.require("terminal")?;
@@ -442,6 +486,7 @@ pub(super) async fn work(
             if a["state"] != "approved" || plan.starts_at > Utc::now() {
                 return Err(unavailable());
             }
+            teleport::verify(&app, &u.org, &a)?;
             let d = remote::live(&mut tx, &u, t).await?;
             if matches!(op, Work::Join {}) {
                 evidence = join(&mut tx, &u, &key, &plan).await?;
@@ -625,7 +670,8 @@ async fn exchange_inner(
         if !active {
             return Err(denied());
         }
-        lease(&mut tx, &u, &json!({"approval_id":key})).await?;
+        let approval = approvals::get(&mut tx, &u, key).await?;
+        lease(&mut tx, &u, &approval).await?;
         remote::live(&mut tx, &u, t).await?;
     }
     if first == claimed || (!usable && (first || kind == "document")) {

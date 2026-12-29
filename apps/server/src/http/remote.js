@@ -107,6 +107,7 @@ function remoteDesk(d) {
   contents.push(
     sheetActions(
       refreshRecord("刷新", () => remoteDesk(device(d.device_id))),
+      button("主机权限",()=>hostPermissions(d)),
       button("服务启停", () => remoteServices(d)),
       current
         ? button(
@@ -153,7 +154,7 @@ function endRemote(a) {
         "结束授权",
         [
           pair(a.ticket, remoteScope(a)),
-          node("p", "guide", isolatedPlan(a.parameters) ? "停止终端交互并销毁本次隔离环境。归档后可在审计回放中查看录像。" : "立即停止新增诊断和现场确认，已有报告仍可查询。关联工单需单独跟进。"),
+          node("p", "guide", a.parameters.host ? "仅结束平台授权。请在独立网关撤销访问并核对会话结束记录。" : isolatedPlan(a.parameters) ? "停止终端交互并销毁本次隔离环境。归档后可在审计回放中查看录像。" : "立即停止新增诊断和现场确认，已有报告仍可查询。关联工单需单独跟进。"),
           reason(),
           sheetActions(button("返回会话", () => openRemote(a))),
         ],

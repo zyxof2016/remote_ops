@@ -35,7 +35,7 @@ Object.assign(messages, {
   already_processed: "已处理此请求，请刷新查看记录。",
   document_changed: "文档校验失败，已停止交付。",
 });
-const planLabel = (p) => p.actions.map((k) => workNames[k]).join("、");
+const planLabel = (p) => (p.host ? "Teleport 审计关联" : p.actions.map((k) => workNames[k]).join("、"));
 const docLabel = (d) => d.name + " · v" + d.revision + " · " + d.bytes + " B";
 const workPath = (a) => "/remote-sessions/" + encodeURIComponent(a.approval_id) + "/work";
 const workAction = (a, action, extra = {}) => api(workPath(a), { action, ...extra });
@@ -93,6 +93,10 @@ function requestPlan(d) {
   };
   checks.onchange = changeScope;
   changeScope();
+  const review = field("审批方式", "reviewMode", "single", [
+    ["single", "单人复核"],
+    ["dual", "双人复核 · 两名审批人分别批准"],
+  ]);
   const start = dateInput("最早执行时间（本地）", "start", 0);
   const windowSize = field("审批及执行窗口", "window", "4", [
     ["2", "2 小时"],
@@ -125,6 +129,7 @@ function requestPlan(d) {
       recovery,
       file,
       start,
+      review,
       windowSize,
       limit,
       ticket(),
@@ -146,6 +151,7 @@ function requestPlan(d) {
             starts_at: iso(starts),
             minutes: Number(f.minutes),
             actions,
+            ...(f.reviewMode === "dual" ? { dual_review: true } : {}),
           };
           if (actions.includes("maintenance"))
             Object.assign(parameters, { probe: f.probe, recovery: f.recovery });
@@ -196,7 +202,7 @@ async function liveRooms() {
     node(
       "p",
       "guide",
-      "显示当前有权查看的会话。45 秒未收到工作台心跳即转为离线。离开不延长授权，结束授权可强制收回访问权。",
+      "显示当前有权查看的会话。45 秒未收到工作台心跳即转为离线。离开不延长授权。Teleport 外部会话需另行确认断开。",
     ),
   ];
   for (const r of info.items) {
@@ -417,7 +423,11 @@ function drawStation(s) {
   top.append(
     row(node("h2", "", d.name + " · " + d.asset_code), s.clockLabel),
     row(
-      node("small", "", a.ticket + "　/　会话" + stationStatus(s) + "　/　设备" + labels[d.link]),
+      node(
+        "small",
+        "",
+        a.ticket + (p.host ? "　/　" : "　/　会话") + stationStatus(s) + "　/　设备" + labels[d.link],
+      ),
       controls,
     ),
   );
@@ -426,7 +436,7 @@ function drawStation(s) {
   tabs.classList.add("remoteTabs");
   for (const [k, label] of [
     ["plan", "维护计划"],
-    ["terminal", "终端诊断"],
+    ["terminal", p.host ? "主机审计" : "终端诊断"],
     ["files", "文件交付"],
     ["service", "服务管理"],
     ["audit", "审计回放"],
@@ -464,7 +474,8 @@ function drawStation(s) {
   if (s.tab === "plan") {
     const steps = node("div", "workSteps");
     for (const [k, label] of [
-      ["review", "独立审批"],
+      ...(p.dual_review ? [["first_review", "初审"]] : []),
+      ["review", p.dual_review ? "终审" : "独立审批"],
       ["join", "进入会话"],
       ...(has("maintenance") ? [["begin", "维护前检查"]] : []),
       ...(has("document") ? [["receipt", "文档签收"]] : []),
@@ -522,7 +533,7 @@ function drawStation(s) {
     if (live)
       main.append(
         row(
-          button("查看诊断", () => {
+          button(p.host ? "查看主机审计" : "查看诊断", () => {
             s.tab = "terminal";
             drawStation(s);
           }),
@@ -546,8 +557,10 @@ function drawStation(s) {
           ),
         ),
       );
-    if (!choices.length && !has("terminal")) main.append(node("small", "muted", "本次没有诊断授权。"));
-    if (isolatedPlan(p)) {
+    if (!p.host && !choices.length && !has("terminal"))
+      main.append(node("small", "muted", "本次没有诊断授权。"));
+    if (p.host) hostAudit(s, main);
+    else if (isolatedPlan(p)) {
       main.append(
         node("h3", "", "隔离终端"),
         node(
@@ -619,7 +632,8 @@ function drawStation(s) {
       ),
     );
   } else {
-    if (issued(s, "recorded") && isolatedPlan(p)) {
+    if (p.host) hostAudit(s, main);
+    else if (issued(s, "recorded") && isolatedPlan(p)) {
       main.append(
         row(
           button("查看终端录像", () => screenReplay(s), "primary"),
@@ -639,7 +653,7 @@ function drawStation(s) {
   }
   side.append(
     node("h3", "", "授权范围"),
-    pair(a.applicant + "  /  " + (a.reviewer || "等待审批"), planLabel(p)),
+    pair(a.applicant + "  /  " + reviewLabel(a), planLabel(p)),
     pair("部署编号", t.deployment_id),
     row(
       button("审批详情", () => review(a)),

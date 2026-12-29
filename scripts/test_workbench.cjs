@@ -44,6 +44,22 @@ module.exports = async function ({ login, url, button, click, item, title, close
     return devices.some((d) => remoteReady(d) && d.services?.some((s) => s.health === "healthy"));
   });
   await p.locator("nav button").filter({ hasText: "远程运维" }).click();
+  if (process.env.OPS_TEST_TELEPORT)
+    return require("./test_teleport.cjs")({
+      login,
+      p,
+      audit,
+      reviewer,
+      call,
+      origin,
+      url,
+      button,
+      click,
+      item,
+      title,
+      close,
+      gatewayKey,
+    });
   await click(p, "新建计划", "tbody");
   await title(p, "新建维护计划");
   await item(p, "metrics").uncheck();

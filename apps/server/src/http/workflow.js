@@ -36,7 +36,7 @@ const taskFor = (id) => approvals.find((a) => a.approval_id === id);
 const caseTitle = (c) => [c.dimension, labels[c.rule] || c.rule].filter(Boolean).join(" · ");
 const alertTitle = (a) => caseTitle({ rule: a.rule_id, dimension: a.dimension });
 const ownReview = (a) =>
-  pendingApproval(a) &&
+  pendingApproval(a) && a.first_review?.reviewer !== me.user_id &&
   orgRole("approver") &&
   a.applicant !== me.user_id &&
   !(a.action === "bind_role" && a.parameters.user_id === me.user_id);

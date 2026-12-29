@@ -52,6 +52,10 @@ struct Move {
 }
 
 const SELECT:&str="SELECT a.scope || jsonb_strip_nulls(jsonb_build_object('approval_id',approval_id,'action',action,'applicant',applicant,
+    'first_review',CASE WHEN a.action='remote_session' AND a.scope->'parameters'->>'dual_review'='true'
+       THEN (SELECT details->'result' FROM ops.audit_log e WHERE e.org_id=a.org_id
+         AND e.device_id=a.scope->'targets'->0->>'device_id' AND e.action='work_event'
+         AND e.details->>'approval_id'=a.approval_id AND e.details->>'kind'='first_review') END,
     'reviewer',reviewer,'review_note',review_note,'revocation_note',revocation_note,'result_id',result_id,
     'redeem_by',ops.utc_stamp(redeem_by),'authorized_until',ops.utc_stamp(authorized_until),'version',version,
     'reason',reason,'ticket',ticket,'consumed',EXISTS(SELECT 1 FROM ops.approval_items i WHERE i.org_id=a.org_id AND i.approval_id=a.approval_id AND i.consumed_at IS NOT NULL),
@@ -266,10 +270,12 @@ pub(super) async fn decide(
         if current["state"] != "pending" {
             return Err(Problem(409, "invalid_state"));
         }
-        sqlx::query("UPDATE ops.approvals SET reviewer=$3,state=$4,review_note=$5,version=version+1 WHERE org_id=$1 AND approval_id=$2")
-            .bind(&u.org).bind(&key).bind(&u.user).bind(if d.decision=="approve"{"approved"}else{"denied"}).bind(&d.reason).execute(&mut *tx).await?;
-        if d.decision == "approve" {
-            if current["action"] == "remote_session" {
+        if current["action"] == "remote_session" {
+            let dual = current["parameters"]["dual_review"] == true;
+            if dual && current["first_review"]["reviewer"] == u.user {
+                return Err(Problem(403, "repeat_review"));
+            }
+            if d.decision == "approve" {
                 let mut applicant = u.clone();
                 applicant.user = current["applicant"]
                     .as_str()
@@ -283,7 +289,30 @@ pub(super) async fn decide(
                     false,
                 )
                 .await?;
+                teleport::verify(&a, &u.org, &current)?;
+                if dual && current["first_review"].is_null() {
+                    // Remain pending. The frozen scope and final reviewer are untouched.
+                    sqlx::query("UPDATE ops.approvals SET version=version+1 WHERE org_id=$1 AND approval_id=$2")
+                        .bind(&u.org).bind(&key).execute(&mut *tx).await?;
+                    let evidence = json!({"reviewer":u.user,"reason":d.reason,"at":Utc::now()});
+                    audit(
+                        &mut tx,
+                        &u,
+                        current["targets"][0]["device_id"].as_str(),
+                        "work_event",
+                        json!({"approval_id":key,"kind":"first_review","result":evidence}),
+                    )
+                    .await?;
+                    let v = get(&mut tx, &u, &key).await?;
+                    tx.commit().await?;
+                    return Ok(Json(v));
+                }
+                workbench::check_first(&mut tx, &u.org, &current).await?;
             }
+        }
+        sqlx::query("UPDATE ops.approvals SET reviewer=$3,state=$4,review_note=$5,version=version+1 WHERE org_id=$1 AND approval_id=$2")
+            .bind(&u.org).bind(&key).bind(&u.user).bind(if d.decision=="approve"{"approved"}else{"denied"}).bind(&d.reason).execute(&mut *tx).await?;
+        if d.decision == "approve" {
             super::release::on_approval(&mut tx, &u, &current, &key).await?;
         }
         if current["action"] == "remediation" {
