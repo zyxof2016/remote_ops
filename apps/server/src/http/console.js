@@ -77,7 +77,7 @@ function sheet(title, contents, entries = [], symbol = view) {
     const fn = actions.get(e.submitter);
     if (!fn || sending) return;
     const data = Object.fromEntries(new FormData(form)),
-      intent = JSON.stringify([e.submitter.textContent, data]);
+      intent = data.code || data.password ? crypto.randomUUID() : JSON.stringify([e.submitter.textContent, data]);
     if (intent !== prior) {
       key = crypto.randomUUID();
       prior = intent;
@@ -829,7 +829,7 @@ function review(a) {
     ...(p.host?hostFields(p.host):[]),
     ...(p.host_access ? hostPolicyFields(p.host_access) : []),
     ["范围",planLabel(p)],["计划从",time(p.starts_at)],["操作时长",p.minutes+" 分钟，首次进入起算，最晚至执行期限"],
-    ["部署编号",t.deployment_id],["执行限制",p.host_access ? "本人 WebAuthn · 单次交接 · 强制录像 · 网关租约最多 5 秒 · "+p.gateway : p.host?"仅关联审计，不授予主机访问权限":isolatedPlan(p)?"仅限无特权隔离容器，独立登录并强制录像，不能访问宿主机或外部网络。":p.gateway?"外部终端须独立登录并强制录像 · "+p.gateway:"仅执行勾选的操作，不自动停服"],
+    ["部署编号",t.deployment_id],["执行限制",p.inspection_level ? "本人 TOTP · 全程记录快照与操作 · 禁止主机登录、文件与服务变更" : p.host_access ? "本人 WebAuthn · 单次交接 · 强制录像 · 网关租约最多 5 秒 · "+p.gateway : p.host?"仅关联审计，不授予主机访问权限":isolatedPlan(p)?"仅限无特权隔离容器，独立登录并强制录像，不能访问宿主机或外部网络。":p.gateway?"外部终端须独立登录并强制录像 · "+p.gateway:"仅执行勾选的操作，不自动停服"],
     ...(p.follow_service?[["验收条件","跟踪指定探针的服务故障。处置独立审批，需恢复、结单及复巡。"]]:[]),
     ...(p.probe?[["核验探针",p.probe],["异常预案",p.recovery]]:[]),
     ...(p.document?[["维护文档",docLabel(p.document)],["SHA-256",p.document.sha256]]:[]));
@@ -911,7 +911,7 @@ async function refresh() {
   const seq = ++generation;
   show();
   try {
-    const who = await api("/me");
+    const [who,factor] = await Promise.all([api("/me"),api("/auth/mfa")]);
     const data = await Promise.all([
       all("/devices"),
       all("/device-groups"),
@@ -920,10 +920,12 @@ async function refresh() {
       all("/maintenance-windows"),
       who.grants.some((g) => g.role === "security_admin" && g.scope === "org") ? all("/role-bindings") : [],
       loadStage(who),
-      who.roles.some(k=>["operator","approver","auditor","monitoring_admin"].includes(k)) ? api("/workbench") : null,
+      (factor.devices?.length || who.roles.some(k=>["operator","approver","auditor","monitoring_admin"].includes(k))) ? api("/workbench") : null,
     ]);
     if (seq !== generation) return;
     me = who;
+    personalFactor=factor;
+    $("myFactor").hidden=!factor.available;
     [devices, groups, alerts, approvals, windows, bindings, stage, workRooms] = data;
     if (workRooms) workRooms.offset = Date.parse(workRooms.now) - Date.now();
     lastSync = new Date();
@@ -990,6 +992,7 @@ $("login").onsubmit = async (e) => {
     data.org_id = data.org_id.trim();
     data.user_id = data.user_id.trim();
     form.elements.password.value = "";
+    form.elements.code.value = "";
     csrf = (await api("/auth/login", data)).csrf;
     await loadRoute();
   } catch (e) {

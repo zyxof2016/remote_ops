@@ -51,6 +51,10 @@ pub(super) struct Plan {
     starts_at: DateTime<Utc>,
     minutes: i32,
     actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inspection_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    factor_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dual_review: bool,
     /// Dedicated, read-only maintenance with a separate incident approval path.
@@ -89,6 +93,23 @@ fn allowed_name(s: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 impl Plan {
+    pub(super) fn native(&self) -> bool {
+        self.inspection_level.is_some()
+    }
+    pub(super) async fn check_candidate(&self, tx: &mut Tx, u: &User, t: &Value) -> Api<()> {
+        let bound = mfa::candidate(
+            tx,
+            u,
+            remote::device_id(t)?,
+            t["deployment_id"].as_str().ok_or_else(bad)?,
+            Utc::now(),
+        )
+        .await?;
+        if self.factor_at != Some(bound) {
+            return Err(Problem(403, "inspection_denied"));
+        }
+        Ok(())
+    }
     fn has(&self, action: &str) -> bool {
         self.actions.iter().any(|s| s == action)
     }
@@ -122,6 +143,7 @@ impl Plan {
                 && self.has("teleport") == self.host.is_some()
                 && (!self.has("teleport") || self.actions.len() == 1)
                 && self.has("document") == self.document.is_some()
+                && self.factor_at.is_none()
                 && self.gateway.is_none()
                 && self.host_access.is_none()
                 && self
@@ -166,6 +188,9 @@ pub(super) fn verify(app: &App, org: &str, a: &Value) -> Api<()> {
         return Ok(());
     }
     let p = parse(a["parameters"].clone())?;
+    if p.native() && app.totp.is_none() {
+        return Err(Problem(403, "mfa_unavailable"));
+    }
     if p.has("terminal")
         && !p
             .connector(app, org, remote::device_id(&a["targets"][0])?)?
@@ -186,6 +211,32 @@ pub(super) async fn prepare(
 ) -> Api<Value> {
     let mut p = parse(body)?;
     p.validate(end)?;
+    if let Some(level) = &p.inspection_level {
+        if app.totp.is_none() || u.session.is_none() {
+            return Err(Problem(403, "mfa_unavailable"));
+        }
+        match level.as_str() {
+            "routine" => check(p.actions == ["inspection"] && p.minutes <= 15)?,
+            "extended" => {
+                check(
+                    p.actions == ["inspection", "overview", "metrics", "services"]
+                        && p.minutes == 5,
+                )?;
+                p.dual_review = true;
+            }
+            _ => return Err(bad()),
+        }
+        p.factor_at = Some(
+            mfa::candidate(
+                tx,
+                u,
+                &t.device_id,
+                t.deployment_id.as_deref().ok_or_else(bad)?,
+                end,
+            )
+            .await?,
+        );
+    }
     if let Some(host) = p.host.take() {
         let grant = teleport::prepare(tx, app, u, t, host, p.minutes).await?;
         p.dual_review |= grant["level"] == "elevated";
@@ -292,12 +343,12 @@ pub(super) async fn rooms(
           SELECT 1 FROM ops.audit_log e WHERE e.org_id=a.org_id AND e.device_id=d.device_id AND e.action='work_event'
           AND e.details->>'approval_id'=a.approval_id AND e.details->>'kind'='first_review'
           AND ops.allowed(a.org_id,e.actor_id,'approver',NULL,NULL)))
-        AND ops.allowed(a.org_id,a.applicant,'operator',d.group_id,d.device_id),false))
+        AND ops.allowed(a.org_id,a.applicant,CASE WHEN a.scope->'parameters' ? 'inspection_level' THEN 'read' ELSE 'operator' END,d.group_id,d.device_id),false))
       FROM ops.work_rooms r JOIN ops.approvals a USING(org_id,approval_id)
       JOIN ops.approval_items i USING(org_id,approval_id) JOIN ops.devices d USING(org_id,device_id)
       LEFT JOIN ops.web_sessions s ON s.digest=r.login_digest AND s.idle_until>now() AND s.expires_at>now()
       WHERE r.org_id=$1 AND r.deadline>now() AND a.state='approved' AND
-      ((a.applicant=$2 AND ops.allowed(d.org_id,$2,'operator',d.group_id,d.device_id))
+      ((a.applicant=$2 AND ops.allowed(d.org_id,$2,CASE WHEN a.scope->'parameters' ? 'inspection_level' THEN 'read' ELSE 'operator' END,d.group_id,d.device_id))
        OR ops.allowed(d.org_id,$2,'auditor',d.group_id,d.device_id) OR ops.allowed(d.org_id,$2,'approver',NULL,NULL))
        ORDER BY r.opened_at DESC LIMIT 500")
       .bind(&u.org).bind(&u.user).bind(&u.session).fetch_all(&app.db).await?;
@@ -312,17 +363,27 @@ pub(super) async fn rooms(
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Work {
-    Join {},
+    Join {
+        #[serde(skip_serializing)]
+        code: Option<String>,
+    },
     Pulse {},
     Leave {},
     Begin {},
     Inspect {},
     Accept {},
     Preview {},
-    Document { digest: String },
-    Terminal { digest: String },
+    Document {
+        digest: String,
+    },
+    Terminal {
+        digest: String,
+    },
     Recording {},
-    TeleportReplay { sid: String },
+    Playback {},
+    TeleportReplay {
+        sid: String,
+    },
 }
 async fn join(tx: &mut Tx, u: &User, key: &str, p: &Plan) -> Api<Value> {
     // A fresh lease must never reactivate a previous handoff, even in the
@@ -549,6 +610,9 @@ pub(super) async fn work(
     h: HeaderMap,
     Json(op): Json<Work>,
 ) -> Api<Json<Value>> {
+    if matches!(&op, Work::Join { code: Some(_) }) {
+        mfa::limit(&app, &u).await?
+    }
     let mut tx = begin(&app, &u).await?;
     let a = remote::access(&mut tx, &u, &key).await?;
     let t = &a["targets"][0];
@@ -559,7 +623,7 @@ pub(super) async fn work(
     let mut evidence = json!({});
     let observe = matches!(
         op,
-        Work::Preview {} | Work::Recording {} | Work::TeleportReplay { .. }
+        Work::Preview {} | Work::Recording {} | Work::Playback {} | Work::TeleportReplay { .. }
     );
     if !observe && a["applicant"] != u.user {
         return Err(Problem(403, "forbidden"));
@@ -579,6 +643,10 @@ pub(super) async fn work(
         return Err(Problem(409, "already_processed"));
     }
     match op {
+        Work::Playback {} => {
+            check(plan.native())?;
+            evidence = json!({"source":"operation_events"});
+        }
         Work::Preview {} => {
             plan.require("document")?;
             result["text"] = json!(text(&mut tx, &u.org, t, &plan).await?);
@@ -631,9 +699,32 @@ pub(super) async fn work(
             }
             teleport::verify(&app, &u.org, &a)?;
             verify(&app, &u.org, &a)?;
-            let d = remote::live(&mut tx, &u, t).await?;
-            if matches!(op, Work::Join {}) {
+            let d = remote::live(&mut tx, &u, t, Some(&plan)).await?;
+            if let Work::Join { code } = &op {
+                if plan.native() {
+                    let verified = match code.as_deref() {
+                        Some(code) => {
+                            mfa::consume(&mut tx, &app, &u.org, &u.user, code, None).await
+                        }
+                        None => Err(Problem(403, "mfa_required")),
+                    };
+                    if let Err(e) = verified {
+                        if e.0 == 403 {
+                            sqlx::query("INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,device_id,action,outcome,trace_id,details)
+                                VALUES($1,gen_random_uuid()::text,$2,$3,'work_event','denied',$4,$5)")
+                                .bind(&u.org).bind(&u.user).bind(dev).bind(&u.trace)
+                                .bind(json!({"approval_id":key,"kind":"mfa_denied"})).execute(&mut *tx).await?;
+                            tx.commit().await?;
+                        }
+                        return Err(e);
+                    }
+                } else {
+                    check(code.is_none())?
+                }
                 evidence = join(&mut tx, &u, &key, &plan).await?;
+                if plan.native() {
+                    evidence["mfa"] = json!("totp");
+                }
                 result = evidence.clone();
             }
             lease(&mut tx, &u, &a).await?;
@@ -681,7 +772,7 @@ pub(super) async fn work(
         if plan.has("terminal")
             && matches!(
                 &op,
-                Work::Join {} | Work::Recording {} | Work::Terminal { .. }
+                Work::Join { .. } | Work::Recording {} | Work::Terminal { .. }
             )
         {
             evidence["provider"] = json!(plan.provider.as_deref().unwrap_or("default"));
@@ -840,7 +931,7 @@ async fn exchange_inner(
         }
         let approval = approvals::get(&mut tx, &u, key).await?;
         lease(&mut tx, &u, &approval).await?;
-        remote::live(&mut tx, &u, t).await?;
+        remote::live(&mut tx, &u, t, None).await?;
     }
     if first == claimed || (!usable && (first || kind == "document")) {
         return Err(denied());

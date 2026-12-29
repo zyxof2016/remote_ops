@@ -13,7 +13,7 @@ python3 -B scripts/test_teleport_policy.py
 python3 -B scripts/ops.py doctor
 haproxy -c -f deploy/ha/haproxy.cfg
 promtool check rules deploy/platform-alerts.yml
-python3 scripts/demo.py --check-contracts
+OPS_TEST_MFA=1 python3 scripts/demo.py --check-contracts
 python3 scripts/demo.py --stage4 --check-contracts
 python3 scripts/demo.py --stage5 --check-contracts
 OPS_TEST_PROXY=1 python3 scripts/demo.py --stage6 --check-contracts

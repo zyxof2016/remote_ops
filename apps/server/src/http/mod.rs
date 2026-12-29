@@ -6,6 +6,7 @@ mod handoff;
 mod health;
 mod incidents;
 mod manage;
+mod mfa;
 pub(crate) mod oidc;
 mod policy;
 mod read;
@@ -49,6 +50,7 @@ struct App {
     provider: Option<Arc<oidc::Provider>>,
     logins: Arc<Vec<Login>>,
     origin: String,
+    totp: Option<Arc<mfa::Key>>,
     passwords: Arc<tokio::sync::Semaphore>,
     enrollment: Option<Arc<enrollment::Settings>>,
     teleport: Option<Arc<teleport::Settings>>,
@@ -224,7 +226,7 @@ async fn javascript() -> impl IntoResponse {
         include_str!("monitor.js"),
     )
 }
-pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Router> {
+pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Router> {
     let logins: Vec<Login> =
         serde_json::from_str(&std::env::var("OPS_SESSIONS").unwrap_or_else(|_| "[]".into()))?;
     let origin = auth::origin()?;
@@ -261,7 +263,16 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
               && scrape_token.is_some(), "enterprise mode requires an HTTPS origin, OIDC and a metrics token without OPS_SESSIONS");
     }
     let enrollment = enrollment::settings(&origin)?;
+    let totp = mfa::Key::load()?;
+    ensure!(
+        totp.is_none() || provider.is_none(),
+        "TOTP requires local password authentication"
+    );
+    if let Some(k) = &totp {
+        k.preflight(&db).await?;
+    }
     let app = App {
+        totp,
         teleport: teleport::settings()?,
         providers: workbench::providers::Registry::load()?,
         enrollment,
@@ -278,6 +289,7 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
         .route("/auth/oidc/callback", get(oidc::callback))
         .route("/auth/login", post(auth::login))
         .route("/auth/activate", post(accounts::activate))
+        .route("/auth/mfa", get(mfa::status).post(mfa::change))
         .route("/auth/password", post(accounts::password))
         .route("/users", get(accounts::list).post(accounts::create))
         .route("/users/{user}", post(accounts::update))
@@ -425,6 +437,8 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
                         include_str!("terminal.js"),
                         "\n",
                         include_str!("tracking.js"),
+                        "\n",
+                        include_str!("mfa.js"),
                         "\n",
                         include_str!("console.js")
                     ),

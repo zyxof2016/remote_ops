@@ -939,6 +939,12 @@
       .ttyBox select{width:86px}
     </style>
     <script src="/console.js" defer></script>
+    <style>
+      .factorQr {display:block;width:min(232px,100%);margin:auto;image-rendering:pixelated}
+      .factorManual summary {cursor:pointer;color:#006d65}
+      .factorManual code {display:block;overflow-wrap:anywhere;user-select:all;margin:10px 0}
+      @media(max-width:780px){#myFactor{padding:6px;font-size:12px} header #avatar{display:none} header #identity{max-width:16vw}}
+    </style>
   </head>
   <body>
     <div id="signin" hidden>
@@ -949,6 +955,7 @@
         <label>组织 ID<input required name="org_id" maxlength="64" autocomplete="organization" /></label>
         <label>用户名<input required name="user_id" maxlength="64" autocomplete="username" /></label>
         <label>密码<input required type="password" name="password" autocomplete="current-password" /></label>
+        <label>动态码（已绑定时填写）<input name="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" pattern="[0-9]{6}" /></label>
         <p class="error" role="alert" id="loginError"></p>
         <button class="primary">登录</button>
         <button type="button" class="link" id="activateUser">使用邀请码设置密码</button>
@@ -965,7 +972,7 @@
       <header>
         <span class="muted">管理控制台　/</span><strong id="trail"></strong>
         <div class="avatar right" id="avatar"></div>
-        <strong id="identity"></strong><button class="link" id="myPassword">修改密码</button><button class="link" id="logout">退出</button>
+        <strong id="identity"></strong><button class="link" id="myFactor" hidden>个人安全</button><button class="link" id="myPassword">修改密码</button><button class="link" id="logout">退出</button>
       </header>
       <main>
         <div class="title">

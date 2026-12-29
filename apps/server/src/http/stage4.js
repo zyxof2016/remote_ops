@@ -8,6 +8,7 @@ const canView = (k) =>
     ? me.roles.includes("monitoring_admin")
     : k === "tasks"
       ? orgRole("release_manager")
+      : k === "remote" && personalFactor?.devices?.length ? true
       : k === "remote" || k === "incidents" || k === "repairs"
         ? !me.roles.every((r) => !["operator", "monitoring_admin", "approver", "auditor"].includes(r))
         : k === "inbox"

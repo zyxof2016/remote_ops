@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
     );
     let broker = Broker::load()?;
     let worker = ops_mqtt::id();
-    let api = http::router(db.clone(), worker.clone(), command == "serve-enterprise")?;
+    let api = http::router(db.clone(), worker.clone(), command == "serve-enterprise").await?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     release::start(db.clone())?;
     notify::start(db.clone())?;

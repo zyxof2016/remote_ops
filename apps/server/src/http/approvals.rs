@@ -145,7 +145,12 @@ pub(super) async fn create(
             check(b.targets.len() == 1)?;
             let t = target.unwrap();
             let dev = &t.device_id;
-            let role = if matches!(b.action.as_str(), "remediation" | "remote_session") {
+            let role = if b.action == "remote_session"
+                && b.parameters["purpose"] == "workbench"
+                && b.parameters["inspection_level"].is_string()
+            {
+                "read" // Narrower access is checked in prepare and again before every use.
+            } else if matches!(b.action.as_str(), "remediation" | "remote_session") {
                 "operator"
             } else if b.action == "maintenance_window" {
                 "monitoring_admin"
@@ -368,6 +373,13 @@ pub(super) async fn revoke(
         }
         sqlx::query("UPDATE ops.approvals SET state='revoked',revocation_note=$3,version=version+1 WHERE org_id=$1 AND approval_id=$2")
             .bind(&u.org).bind(&key).bind(&r.reason).execute(&mut *tx).await?;
+        if current["action"] == "remote_session"
+            && current["parameters"]["inspection_level"].is_string()
+        {
+            let active=sqlx::query("UPDATE ops.work_rooms SET seen_at=NULL WHERE org_id=$1 AND approval_id=$2 AND seen_at IS NOT NULL")
+                .bind(&u.org).bind(&key).execute(&mut *tx).await?;
+            audit(&mut tx,&u,current["targets"][0]["device_id"].as_str(),"work_event",json!({"approval_id":key,"kind":"inspection_closed","result":{"revoked":true,"room_cleared":active.rows_affected()==1}})).await?;
+        }
         if current["action"] == "remediation" {
             incidents::reviewed(&mut tx, &u, &key, "revoke", &r.reason).await?;
         }

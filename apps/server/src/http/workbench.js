@@ -12,6 +12,9 @@ const workNames = {
 };
 Object.assign(remoteKinds, {
   inspect: "设备巡检",
+  mfa_denied: "动态码验证未通过",
+  playback: "查看巡检回放",
+  inspection_closed: "巡检权限已撤销",
   join: "进入工作台",
   leave: "离开工作台",
   begin: "维护前检查",
@@ -42,7 +45,7 @@ Object.assign(messages, {
   already_processed: "已处理此请求，请刷新查看记录。",
   document_changed: "文档校验失败，已停止交付。",
 });
-const planLabel = (p) => p.host_access ? "主机终端 · " + p.provider + " · " + hostTier(p.host_access) : p.follow_service ? "主动维护 · 巡检、前后核验及工单跟踪" : (p.host ? "Teleport 审计关联" : p.actions.map((k) => workNames[k]).join("、") + (p.provider ? " · " + p.provider : ""));
+const planLabel = (p) => p.inspection_level ? (p.inspection_level==="extended"?"扩展巡检 · 巡检、概况、指标与探针":"基础巡检 · 仅读取巡检快照") : p.host_access ? "主机终端 · " + p.provider + " · " + hostTier(p.host_access) : p.follow_service ? "主动维护 · 巡检、前后核验及工单跟踪" : (p.host ? "Teleport 审计关联" : p.actions.map((k) => workNames[k]).join("、") + (p.provider ? " · " + p.provider : ""));
 const docLabel = (d) => d.name + " · v" + d.revision + " · " + d.bytes + " B";
 const workPath = (a) => "/remote-sessions/" + encodeURIComponent(a.approval_id) + "/work";
 const workAction = (a, action, extra = {}) => api(workPath(a), { action, ...extra });
@@ -311,6 +314,7 @@ async function stationSync(s, pulse = false) {
 }
 async function launchStation(a, tab) {
   const token = csrf;
+  if(a.parameters.inspection_level && tab==="audit") await workAction(a,"playback");
   const data = await api(remotePath(a));
   if (!me || token !== csrf) return;
   if (station?.id !== a.approval_id) stopStation(true);
@@ -333,7 +337,7 @@ async function launchStation(a, tab) {
   clearInterval(s.clock);
   clearInterval(s.poll);
   s.clock = setInterval(() => workClock(s), 1000);
-  s.poll = setInterval(() => stationSync(s, true), 12000);
+  s.poll = setInterval(() => stationSync(s, true), a.parameters.inspection_level ? 3000 : 12000);
   await stationSync(s);
   window.scrollTo(0, 0);
 }
@@ -427,10 +431,12 @@ function drawStation(s) {
   const own = a.applicant === me.user_id,
     valid = a.state === "approved";
   s.waiting = Date.parse(p.starts_at) > workTime();
-  const permitted = own && valid && !s.waiting && !s.expired && remoteReady(d);
+  const available=p.inspection_level ? inspectionReady(d) : remoteReady(d);
+  const permitted = own && valid && !s.waiting && !s.expired && available;
   const live = s.joined && permitted;
   async function act(k) {
     show();
+    if(k==="join" && p.inspection_level) return enterInspection(s,a,d);
     await workAction(a, k);
     if (station !== s) return;
     if (k === "join") s.joined = true;
@@ -459,15 +465,16 @@ function drawStation(s) {
   const tabs = row();
   tabs.classList.add("remoteTabs");
   for (const [k, label] of [
-    ["plan", "维护计划"],
+    ["plan", p.inspection_level?"受控巡检":"维护计划"],
     ["terminal", p.host ? "主机审计" : p.host_access ? "主机终端" : "终端诊断"],
     ["files", "文件交付"],
     ["service", "服务管理"],
     ["audit", "审计回放"],
   ]) {
-    if ((p.host || p.host_access) && (k === "files" || k === "service")) continue;
+    if ((p.host || p.host_access || p.inspection_level) && (k === "files" || k === "service")) continue;
     if (k === "terminal" && !p.host && !["terminal","overview","metrics","services"].some((action)=>p.actions.includes(action))) continue;
     const b = button(label, async () => {
+      if(p.inspection_level && k==="audit" && s.tab!==k) await workAction(a,"playback");
       s.tab = k;
       await stationSync(s);
     });
@@ -490,7 +497,7 @@ function drawStation(s) {
             ? "监管视图 · 只有申请人可以执行计划。"
             : s.waiting
               ? "尚未进入预约时间。"
-              : !remoteReady(d)
+              : !available
                 ? "等待设备在线且采样新鲜。"
                 : "点击「" +
                   (s.room ? "重新进入" : "开始会话") +
@@ -502,7 +509,7 @@ function drawStation(s) {
     for (const [k, label] of [
       ...(p.dual_review ? [["first_review", "初审"]] : []),
       ["review", p.dual_review ? "终审" : "独立审批"],
-      ["join", "进入会话"],
+      ["join", p.inspection_level?"本人动态码验证":"进入会话"],
       ...(p.host_access ? [["redeem","网关 MFA"],["disconnected","断开回执"],["recorded","归档验签"]] : []),
       ...(has("maintenance") ? [["begin", "维护前检查"]] : []),
       ...(has("inspection") ? [["inspect", "设备巡检"]] : []),
@@ -515,7 +522,7 @@ function drawStation(s) {
     main.append(
       steps,
       facts([
-        [p.host_access ? "申请原因" : "维护内容", a.reason],
+        [p.host_access || p.inspection_level ? "申请原因" : "维护内容", a.reason],
         ...(p.host_access && !issued(s,"redeem") ? hostPolicyFields(p.host_access) : []),
         ["最早执行", time(p.starts_at)],
         ["最晚截止", time(a.redeem_by)],
@@ -616,6 +623,7 @@ function drawStation(s) {
         main.append(row(button("连接隔离终端", () => sandboxLogin(s), "primary")));
     } else if (has("terminal")) {
       if (p.host_access) hostReceipts(s, main);
+    if (p.inspection_level) main.append(node("p","guide","按发生顺序回放审批、身份验证、巡检结果与授权变更。仅展示当时记录的快照。"));
       main.append(node("p", "guide", (p.host_access ? "本人 WebAuthn · 5 秒租约上限" : "独立登录") + " · 强制录像 · " + p.gateway));
       if (live && readyToIssue && !issued(s, "redeem"))
         main.append(row(button("申请终端交接", () => handoff(s, "terminal"), "primary")));
@@ -767,6 +775,7 @@ function renderOpsSummary() {
   const summary = node("div","opsFocus");
   const actions = row(
     current ? current.state === "approved" ? button("打开工作台",()=>openRemote(current),"primary") : approvalButton(current) :
+      inspectionReady(active) ? button(personalFactor.enabled?"申请受控巡检":"绑定巡检动态码",()=>requestInspection(active),"primary") :
       remoteReady(active) && button("申请巡检",()=>requestPlan(active,true),"primary"),
     button("主机终端",()=>gatewayCheck(active)),
     todo && button("复核申请",()=>review(todo)),
@@ -775,11 +784,13 @@ function renderOpsSummary() {
   summary.append(pick,actions);
   const meta = node("div","opsChannels");
   meta.append(
-    pair("Agent " + (active.agent_version || "—"), (remoteReady(active) ? "可申请巡检" : labels[active.link]) + " · " + (labels[active.freshness] || "待采样")),
+    pair("Agent " + (active.agent_version || "—"), ((remoteReady(active)||inspectionReady(active)) ? "可申请巡检" : labels[active.link]) + " · " + (labels[active.freshness] || "待采样")),
     pair("业务探针", probes.length ? healthy + " / " + probes.length + " 健康" : "暂无上报"),
     pair("审计终端",routes.map(routeLabel).join("、") || "无可用通道"),
     pair("主机终端",hostState(active)),
   );
-  root.append(summary, meta, operationEntries(active,current));
+  root.append(summary, meta);
+  if(nomination(active)) root.append(node("p","guide","Remote Ops 0.3.0 · 只读巡检 · "+(personalFactor.enabled?"已绑定个人动态码":"请先绑定个人动态码")+" · 申请资格至 "+time(nomination(active).valid_until)+"。审批通过后，进入会话需本人再次验证。"));
+  if(!nomination(active)||can("operator",active)||can("monitoring_admin",active)) root.append(operationEntries(active,current));
   root.hidden = false;
 }

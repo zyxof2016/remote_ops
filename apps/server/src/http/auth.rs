@@ -74,6 +74,30 @@ pub(super) struct Credentials {
     org_id: String,
     user_id: String,
     password: String,
+    #[serde(default)]
+    code: String,
+}
+
+pub(super) async fn password_ok(app: &App, saved: Option<String>, password: String) -> Api<bool> {
+    let limited = Problem(429, "too_many_attempts");
+    let permit = app
+        .passwords
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| limited)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        // Use the same work factor even for an unknown account.
+        let argon = Argon2::default();
+        if let Some(hash) = saved {
+            return PasswordHash::new(&hash)
+                .is_ok_and(|p| argon.verify_password(password.as_bytes(), &p).is_ok());
+        }
+        let _ = argon.hash_password_into(password.as_bytes(), b"missing-account", &mut [0u8; 32]);
+        false
+    })
+    .await
+    .map_err(|_| Problem(503, "dependency_unavailable"))
 }
 
 pub(super) async fn login(
@@ -89,12 +113,6 @@ pub(super) async fn login(
     if !valid_id(&c.org_id) || !valid_id(&c.user_id) || c.password.len() > 1024 {
         return Err(Problem(401, "invalid_login"));
     }
-    let limited = Problem(429, "too_many_attempts");
-    let permit = app
-        .passwords
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| limited)?;
     let subject = digest(&format!("{}:{}", c.org_id, c.user_id));
     sqlx::query("DELETE FROM ops.login_limits WHERE reset_at<=now()")
         .execute(&app.db)
@@ -117,21 +135,30 @@ pub(super) async fn login(
     .bind(&c.user_id)
     .fetch_optional(&app.db)
     .await?;
-    let saved = phc.clone();
-    let valid = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        // Use the same work factor even for an unknown account.
-        let argon = Argon2::default();
-        if let Some(hash) = saved {
-            return PasswordHash::new(&hash)
-                .is_ok_and(|p| argon.verify_password(c.password.as_bytes(), &p).is_ok());
-        }
-        let _ = argon.hash_password_into(c.password.as_bytes(), b"missing-account", &mut [0u8; 32]);
-        false
-    })
-    .await
-    .map_err(|_| Problem(503, "dependency_unavailable"))?;
+    let valid = password_ok(&app, phc.clone(), c.password).await?;
     let mut tx = app.db.begin().await?;
+    let token = format!("{}{}", id(), id());
+    let mut failed = None;
+    if valid && app.totp.is_some() {
+        sqlx::query("SELECT 1 FROM ops.organizations WHERE org_id=$1 FOR UPDATE")
+            .bind(&c.org_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if mfa::enabled(&mut tx, &c.org_id, &c.user_id).await? {
+            if c.code.is_empty() {
+                return Err(Problem(401, "mfa_required"));
+            }
+            match mfa::consume(&mut tx, &app, &c.org_id, &c.user_id, &c.code, None).await {
+                Ok(()) => {
+                    sqlx::query("SELECT set_config('remote_ops.verified_login',$1,true)")
+                        .bind(digest(&token))
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+    }
     if phc.is_some() {
         sqlx::query(
             "INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,action,outcome,trace_id,details)
@@ -139,16 +166,19 @@ pub(super) async fn login(
         )
         .bind(&c.org_id)
         .bind(&c.user_id)
-        .bind(if valid { "ok" } else { "denied" })
+        .bind(if valid && failed.is_none() {
+            "ok"
+        } else {
+            "denied"
+        })
         .bind(trace)
         .execute(&mut *tx)
         .await?;
     }
-    if !valid {
+    if !valid || failed.is_some() {
         tx.commit().await?;
-        return Err(Problem(401, "invalid_login"));
+        return Err(failed.unwrap_or(Problem(401, "invalid_login")));
     }
-    let token = format!("{}{}", id(), id());
     sqlx::query("DELETE FROM ops.web_sessions WHERE idle_until<=now() OR expires_at<=now()")
         .execute(&mut *tx)
         .await?;
@@ -198,6 +228,10 @@ pub(super) async fn authorize(app: &App, method: Method, h: &HeaderMap, trace: &
     let (org, user, secret, session) = if let Some(l) =
         app.logins.iter().find(|l| matches_secret(token, &l.token))
     {
+        if app.totp.is_some() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM ops.console_totp WHERE org_id=$1 AND user_id=$2 AND enabled_at IS NOT NULL)")
+            .bind(&l.org_id).bind(&l.user_id).fetch_one(&app.db).await? {
+            return Err(Problem(403,"mfa_required"));
+        }
         (l.org_id.clone(), l.user_id.clone(), l.csrf.clone(), None)
     } else {
         if bearer || token.len() != 64 {

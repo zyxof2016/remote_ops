@@ -262,6 +262,9 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
             run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID=user, OPS_ROLE=role))
         run(SERVER, "route", env=dict(env, OPS_USER_ID="observer"))
     passwords = {user:secrets.token_urlsafe(20) for user in ["admin","review","duty","observer"]}
+    if os.getenv("OPS_TEST_MFA") and not preview:
+        run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID="mfa_qa", OPS_ROLE="viewer"))
+        passwords["mfa_qa"] = secrets.token_urlsafe(20)
     for user, password in passwords.items():
         run(SERVER, "passwd", input=password, env=dict(env, OPS_USER_ID=user))
     # A clock adjustment during VM startup can temporarily put valid_from in the future.
@@ -291,6 +294,15 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
     if stage4 and (os.getenv("OPS_TEST_WORKFLOW") or os.getenv("OPS_TEST_REMEDIATION")):
         run(SERVER,"bootstrap",env=dict(env,OPS_ROLE="operator"))
         serve_env["OPS_RELEASE_PUBLIC_KEY"] = str(ROOT / "deploy/trust/installer.der")
+    if os.getenv("OPS_TEST_MFA"):
+        import base64
+        # Isolated fixture. No production key or account is used.
+        key_file = root / "totp.key"
+        key_file.write_bytes(base64.b64encode(secrets.token_bytes(32)))
+        key_file.chmod(0o600)
+        serve_env["OPS_TOTP_KEY_FILE"] = str(key_file)
+        run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", root, "-U", "ops", "-d", "postgres",
+            "-f", ROOT / "deploy/console-mfa.sql")
     server = start(SERVER, "serve", env=serve_env)
     url = "http://" + address
 
@@ -320,7 +332,7 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
             result = exc
         with result:
             data = result.read()
-            assert result.status == status, (path, result.status, data)
+            assert result.status == status, (path, result.status, "redacted" if path.startswith("/auth/") else data)
             assert result.headers.get("X-Trace-Id"), path
             value = json.loads(data)
             if path == "/auth/login" and status == 200:
@@ -424,6 +436,11 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
             serve_env["OPS_AUDITED_TERMINAL"] = json.dumps(connector)
             server = start(SERVER, "serve", env=serve_env)
             wait_for(ready, 35)
+        if os.getenv("OPS_TEST_MFA"):
+            run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", root, "-U", "ops", "-d", "postgres",
+                "-c", """INSERT INTO ops.console_inspectors
+                SELECT org_id,'observer',device_id,deployment_id,now()+interval '1 day'
+                FROM ops.deployments WHERE org_id='org_01' AND deployment_id='deploy_42'""")
         # A local tour starts the collector immediately, without fault-injection or rotation tests.
         from management import stamp
         manager.admin = manager.login("admin")
@@ -454,6 +471,9 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
         if keep:
             show_console(agent)
         return
+    if os.getenv("OPS_TEST_MFA"):
+        from test_mfa_api import exercise
+        exercise(manager)
     manager.accounts(path, register)
     broker = manager.rotation(path, register, mqtt, broker, identity, start, stop, BIN, ready)
     if platforms:
@@ -672,7 +692,7 @@ if __name__ == "__main__":
                 raise SystemExit("Missing executable in PATH: " + name)
     # Never inherit production auth, release, or data retention settings in a disposable fixture.
     for key in list(os.environ):
-        if key.startswith("OPS_") and key not in {"OPS_TMPDIR","OPS_TEST_HOST_PUBLIC","OPS_TEST_TELEPORT","OPS_TEST_TERMINAL_ROOT","OPS_TEST_WORKBENCH_KEY","OPS_TEST_REMEDIATION","OPS_TEST_AUTO","OPS_TEST_VERSION","OPS_TEST_USER_SYSTEMD","OPS_TEST_WORKFLOW", "OPS_TEST_PREVIOUS_AGENT", "OPS_TEST_CLIENTS", "OPS_TEST_REQUESTS", "OPS_TEST_DEVICES", "OPS_TEST_SOAK_SECS", "OPS_TEST_TARGETS", "OPS_TEST_PROXY"}:
+        if key.startswith("OPS_") and key not in {"OPS_TMPDIR","OPS_TEST_MFA","OPS_TEST_HOST_PUBLIC","OPS_TEST_TELEPORT","OPS_TEST_TERMINAL_ROOT","OPS_TEST_WORKBENCH_KEY","OPS_TEST_REMEDIATION","OPS_TEST_AUTO","OPS_TEST_VERSION","OPS_TEST_USER_SYSTEMD","OPS_TEST_WORKFLOW", "OPS_TEST_PREVIOUS_AGENT", "OPS_TEST_CLIENTS", "OPS_TEST_REQUESTS", "OPS_TEST_DEVICES", "OPS_TEST_SOAK_SECS", "OPS_TEST_TARGETS", "OPS_TEST_PROXY"}:
             del os.environ[key]
     with tempfile.TemporaryDirectory(prefix="ops-demo-", dir=temp_parent()) as tmp, contextlib.ExitStack() as stack:
         try:

@@ -7,7 +7,7 @@ Object.assign(messages, {
   remote_busy: "已有未过期的会话或停服申请。请返回设备查看进度。",
   stop_unconfirmed: "尚无本次授权后新触发的服务告警，或已经确认过。请刷新后核对。",
 });
-const remoteAccess = (d) => d && (can("operator", d) || can("auditor", d) || orgRole("approver"));
+const remoteAccess = (d) => d && (!!nomination(d) || can("operator", d) || can("auditor", d) || orgRole("approver"));
 const remoteScope = (a) =>
   a.parameters.purpose === "workbench" ? planLabel(a.parameters) :
   a.parameters.purpose === "field_stop"
@@ -83,6 +83,7 @@ function remoteDesk(d) {
       "guide",
       "新建计划可预约维护、限定诊断范围和交付文档。快捷诊断会话从提交起 15 分钟内有效。服务恢复仍需独立审批。",
     ),
+    inspectionReady(d) && !current && row(button(personalFactor.enabled?"申请受控巡检":"绑定巡检动态码",()=>requestInspection(d),"primary")),
     remoteReady(d) && !current && row(button("申请巡检",()=>requestPlan(d,true),"primary"),button("新建计划",()=>requestPlan(d))),
     operationEntries(d,current),
     node("strong", "sectionLabel", "审批授权与会话记录"),
@@ -98,7 +99,7 @@ function remoteDesk(d) {
       row(
         button(ownReview(a) ? "审批" : "审批详情", () => review(a)),
         a.parameters.purpose==="workbench" && button("工作台",()=>openRemote(a,"plan")),
-        remoteAccess(d) && button("报告文件", () => openRemote(a, "files")),
+        remoteAccess(d) && !a.parameters.inspection_level && button("报告文件", () => openRemote(a, "files")),
         remoteAccess(d) && button("审计回放", () => openRemote(a, "audit")),
       ),
     );
@@ -259,6 +260,10 @@ function remoteOutput(e) {
   const v = e.details.result,
     kind = e.details.kind;
   const line = (name, value) => name + "   " + (value ?? "—");
+  if (kind==="join" && v?.mfa==="totp") return "申请人动态码验证通过 · 只读巡检 · 截止 "+time(v.deadline);
+  if (kind==="mfa_denied") return "身份验证未通过，未授予本次访问。";
+  if (kind==="playback") return "查看已留存的操作记录。";
+  if (kind==="inspection_closed") return "已撤销巡检权限，后续进入、查询与续期均被拒绝。";
   if (kind==="inspect") return [
     line("Agent", v.agent), line("快照", v.snapshot), line("心跳", time(v.heartbeat)),
     ...(v.tracked_alerts||[]).map(id=>line("关联告警",id)),

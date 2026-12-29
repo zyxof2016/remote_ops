@@ -12,7 +12,7 @@ use serde::Serialize;
 #[serde(tag = "purpose", rename_all = "snake_case", deny_unknown_fields)]
 enum Scope {
     Diagnose {},
-    Workbench(workbench::Plan),
+    Workbench(Box<workbench::Plan>),
     FieldStop { probe: String, service: String },
 }
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -36,9 +36,20 @@ fn scope(p: &Value) -> Api<Scope> {
 pub(super) fn device_id(t: &Value) -> Api<&str> {
     t["device_id"].as_str().ok_or(Problem(422, "invalid_scope"))
 }
-pub(super) async fn live(tx: &mut Tx, u: &User, t: &Value) -> Api<Value> {
+pub(super) async fn live(
+    tx: &mut Tx,
+    u: &User,
+    t: &Value,
+    plan: Option<&workbench::Plan>,
+) -> Api<Value> {
     let dev = device_id(t)?;
-    let (version, state, _) = device(tx, u, dev, "operator").await?;
+    let role = if let Some(p) = plan.filter(|p| p.native()) {
+        p.check_candidate(tx, u, t).await?;
+        "read"
+    } else {
+        "operator"
+    };
+    let (version, state, _) = device(tx, u, dev, role).await?;
     same(
         version,
         t["device_version"]
@@ -106,7 +117,16 @@ pub(super) async fn validate(
     creating: bool,
 ) -> Api<()> {
     let s = scope(p)?;
-    let d = live(tx, u, t).await?;
+    let d = live(
+        tx,
+        u,
+        t,
+        match &s {
+            Scope::Workbench(p) => Some(p),
+            _ => None,
+        },
+    )
+    .await?;
     if let Scope::Workbench(plan) = &s {
         plan.check_target(&d)?;
     }
@@ -132,8 +152,8 @@ pub(super) async fn access(tx: &mut Tx, u: &User, key: &str) -> Api<Value> {
     check(a["action"] == "remote_session")?;
     let dev = device_id(&a["targets"][0])?;
     let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.devices WHERE org_id=$1 AND device_id=$2 AND
-    (($4 AND ops.allowed(org_id,$3,'operator',group_id,device_id)) OR ops.allowed(org_id,$3,'auditor',group_id,device_id)
-    OR ops.allowed(org_id,$3,'approver',NULL,NULL)))").bind(&u.org).bind(dev).bind(&u.user).bind(a["applicant"]==u.user)
+    (($4 AND ops.allowed(org_id,$3,CASE WHEN $5 THEN 'read' ELSE 'operator' END,group_id,device_id)) OR ops.allowed(org_id,$3,'auditor',group_id,device_id)
+    OR ops.allowed(org_id,$3,'approver',NULL,NULL)))").bind(&u.org).bind(dev).bind(&u.user).bind(a["applicant"]==u.user).bind(a["parameters"]["inspection_level"].is_string())
     .fetch_one(&mut **tx).await?;
     if !ok {
         return Err(Problem(403, "forbidden"));
@@ -181,7 +201,17 @@ async fn capture(tx: &mut Tx, u: &User, a: &Value, kind: &Kind) -> Api<Value> {
     if a["applicant"] != u.user {
         return Err(Problem(403, "forbidden"));
     }
-    let d = live(tx, u, &a["targets"][0]).await?;
+    let scope = scope(&a["parameters"])?;
+    let d = live(
+        tx,
+        u,
+        &a["targets"][0],
+        match &scope {
+            Scope::Workbench(p) => Some(p),
+            _ => None,
+        },
+    )
+    .await?;
     let dev = device_id(&d)?;
     let key = a["approval_id"].as_str();
     let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.approvals WHERE org_id=$1 AND approval_id=$2
@@ -190,7 +220,7 @@ async fn capture(tx: &mut Tx, u: &User, a: &Value, kind: &Kind) -> Api<Value> {
     if !valid {
         return Err(Problem(409, "approval_unavailable"));
     }
-    if let Scope::Workbench(plan) = scope(&a["parameters"])? {
+    if let Scope::Workbench(plan) = &scope {
         plan.require(json!(kind).as_str().ok_or(Problem(422, "invalid_scope"))?)?;
         workbench::lease(tx, u, a).await?;
     }
@@ -210,7 +240,7 @@ async fn capture(tx: &mut Tx, u: &User, a: &Value, kind: &Kind) -> Api<Value> {
             Ok(json!({"metrics":points}))
         }
         Kind::ConfirmStop => {
-            let Scope::FieldStop { probe, service } = scope(&a["parameters"])? else {
+            let Scope::FieldStop { probe, service } = scope else {
                 return Err(Problem(403, "forbidden"));
             };
             let mut result = binding(tx, u, &d, &probe, &service, true).await?;
@@ -247,6 +277,9 @@ pub(super) async fn record(
     .await?
     .is_none()
     {
+        if a["parameters"]["inspection_level"].is_string() && b.kind == Kind::Export {
+            return Err(Problem(403, "not_in_plan"));
+        }
         let (action, result) = if b.kind == Kind::Export {
             ("remote_export", Value::Null)
         } else {

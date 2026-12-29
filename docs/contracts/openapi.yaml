@@ -564,6 +564,86 @@ paths:
                 additionalProperties: false
         default:
           $ref: '#/components/responses/ConsoleError'
+  /auth/mfa:
+    get:
+      operationId: personalMfa
+      summary: 本人动态码状态及只读巡检申请资格
+      responses:
+        '200':
+          description: 只返回本人状态，不含密钥
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [available]
+                properties:
+                  available: {type: boolean}
+                  enabled: {type: boolean}
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      required: [device_id, deployment_id, valid_until]
+                      properties:
+                        device_id: {$ref: '#/components/schemas/Id'}
+                        deployment_id: {$ref: '#/components/schemas/Id'}
+                        valid_until: {type: string, format: date-time}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '503': {$ref: '#/components/responses/E503'}
+    post:
+      operationId: changePersonalMfa
+      summary: 本人绑定、确认或解除 TOTP，禁止重放或缓存密钥
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                action: {enum: [begin, confirm, disable]}
+                password: {type: string, maxLength: 1024, writeOnly: true}
+                code: {type: string, pattern: '^[0-9]{6}$', writeOnly: true}
+              oneOf:
+              - required: [action, password]
+                properties: {action: {const: begin}}
+                not: {required: [code]}
+              - required: [action, code]
+                properties: {action: {const: confirm}}
+                not: {required: [password]}
+              - required: [action, password, code]
+                properties: {action: {const: disable}}
+      responses:
+        '200':
+          description: begin 仅返回本次密钥及本地绘制用的二维码矩阵。其他操作返回启用状态
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [secret, qr, width]
+                  properties:
+                    secret: {type: string, pattern: '^[A-Z2-7]{32}$'}
+                    qr: {type: string, pattern: '^[01]+$'}
+                    width: {type: integer, minimum: 21, maximum: 177}
+                - type: object
+                  additionalProperties: false
+                  required: [enabled]
+                  properties:
+                    enabled: {type: boolean}
+        '400': {$ref: '#/components/responses/E400'}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '409': {$ref: '#/components/responses/E409'}
+        '422': {$ref: '#/components/responses/E422'}
+        '429': {$ref: '#/components/responses/E429'}
+        '503': {$ref: '#/components/responses/E503'}
   /auth/login:
     post:
       operationId: login
@@ -3854,7 +3934,13 @@ paths:
                 additionalProperties: false
                 required: [action]
                 properties:
-                  action: {enum: [join, pulse, leave, begin, inspect, accept, preview, recording]}
+                  action: {enum: [pulse, leave, begin, inspect, accept, preview, recording, playback]}
+              - type: object
+                additionalProperties: false
+                required: [action]
+                properties:
+                  action: {const: join}
+                  code: {type: string, pattern: '^[0-9]{6}$', writeOnly: true, description: 仅受控巡检必填}
               - type: object
                 additionalProperties: false
                 required: [action, digest]
@@ -3900,6 +3986,7 @@ paths:
                               consecutive_failures: {type: integer, minimum: 0, maximum: 65535}
                   opened: {type: string, format: date-time}
                   deadline: {type: string, format: date-time}
+                  mfa: {const: totp}
                   until: {type: string, format: date-time}
                   text: {type: string}
                   isolated: {type: boolean}
@@ -5126,6 +5213,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        code: {type: string, pattern: '^([0-9]{6})?$', writeOnly: true, description: 已绑定用户必填}
         org_id:
           $ref: '#/components/schemas/Id'
         user_id:
@@ -6139,6 +6227,7 @@ components:
       required: [purpose, starts_at, minutes, actions]
       properties:
         purpose: {const: workbench}
+        inspection_level: {enum: [routine, extended], description: 受控巡检限定单设备。基础仅 inspection，最长 15 分钟。扩展增加 overview、metrics、services，5 分钟且强制双人复核。每次进入都要新的动态码。}
         follow_service: {type: boolean, description: 主动维护限定 inspection 与 maintenance 两项。跟踪绑定探针的服务异常与工单，验收要求告警恢复、已建工单关闭、重新巡检及新采样。}
         dual_review: {type: boolean, description: 高级主机审计关联由服务端强制双人复核}
         host:
@@ -6172,8 +6261,10 @@ components:
       required: [purpose, starts_at, minutes, actions]
       properties:
         purpose: {const: workbench}
+        inspection_level: {enum: [routine, extended], description: 受控巡检限定单设备。基础仅 inspection，最长 15 分钟。扩展增加 overview、metrics、services，5 分钟且强制双人复核。每次进入都要新的动态码。}
         follow_service: {type: boolean, description: 主动维护限定 inspection 与 maintenance 两项。跟踪绑定探针的服务异常与工单，验收要求告警恢复、已建工单关闭、重新巡检及新采样。}
         dual_review: {type: boolean, description: 高级主机审计关联由服务端强制双人复核}
+        factor_at: {type: string, format: date-time, readOnly: true, description: 已冻结的个人绑定时间}
         host_access: {$ref: '#/components/schemas/HostAccess'}
         host:
           allOf:

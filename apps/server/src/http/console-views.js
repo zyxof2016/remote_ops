@@ -255,6 +255,7 @@ const show = (msg = "", error = false) => {
   $("notice").className = error ? "error" : "";
 };
 function clearSession() {
+  personalFactor=null;
   stopStation(false);workRooms=null;focusAsset="";$("opsSummary").replaceChildren();
   clearTimeout(timer);
   generation++;
