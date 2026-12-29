@@ -4,7 +4,7 @@ pub mod repair;
 use anyhow::{bail, ensure, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub const MAX_BYTES: usize = 65536;
 pub const MAX_SEQ: u64 = (1 << 53) - 1;
@@ -61,6 +61,42 @@ pub struct Service {
     #[serde(deserialize_with = "time")]
     pub checked_at: DateTime<Utc>,
 }
+/// A bounded summary of a local check. Never transmit URLs, response bodies or OS errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeOutcome {
+    Ok,
+    NativeUnhealthy,
+    NativeUnknown,
+    Timeout,
+    Connect,
+    HttpRedirect,
+    HttpClient,
+    HttpServer,
+    HttpOther,
+}
+impl ProbeOutcome {
+    pub fn health(self) -> Health {
+        match self {
+            Self::Ok => Health::Healthy,
+            Self::NativeUnknown => Health::Unknown,
+            _ => Health::Unhealthy,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeReport {
+    pub outcome: ProbeOutcome,
+    pub elapsed_ms: u16,
+    pub consecutive_failures: u16,
+}
+impl ProbeReport {
+    pub fn consistent(self, health: Health) -> bool {
+        self.outcome.health() == health
+            && (health == Health::Unhealthy) == (self.consecutive_failures > 0)
+    }
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PresenceKind {
@@ -82,6 +118,8 @@ pub struct Presence {
     pub config_version: u64,
     pub clock_trusted: bool,
     pub services: Vec<Service>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub probe_reports: BTreeMap<String, ProbeReport>,
     pub degraded: bool,
     #[serde(
         default,
@@ -315,7 +353,12 @@ impl Frame {
                         && p.services.len() <= 32
                         && p.services
                             .iter()
-                            .all(|s| service_valid(s) && seen.insert(&s.target)),
+                            .all(|s| service_valid(s) && seen.insert(&s.target))
+                        && p.probe_reports.len() <= p.services.len()
+                        && p.probe_reports.iter().all(|(k, r)| p
+                            .services
+                            .iter()
+                            .any(|s| &s.target == k && r.consistent(s.health))),
                     "bad presence"
                 );
                 None

@@ -87,7 +87,8 @@ impl Settings {
     }
 }
 fn settings(app: &App) -> Api<&Settings> {
-    app.gateway
+    app.providers
+        .legacy
         .as_ref()
         .and_then(|g| g.sandbox.as_ref())
         .ok_or_else(offline)
@@ -140,7 +141,7 @@ pub(in crate::http) async fn operate(
     Json(action): Json<Action>,
 ) -> Api<Json<Value>> {
     let cfg = settings(&app)?;
-    let gw = app.gateway.as_ref().ok_or_else(offline)?;
+    let gw = app.providers.legacy.as_ref().ok_or_else(offline)?;
     let digest = login(&u)?;
     if u.user != cfg.actor || u.org != gw.org_id {
         return Err(Problem(403, "forbidden"));
@@ -163,6 +164,7 @@ pub(in crate::http) async fn operate(
             if a["state"] != "approved"
                 || a["applicant"] != u.user
                 || t["device_id"] != gw.device_id
+                || p.provider.is_some()
                 || p.gateway != Some(gw.binding())
             {
                 return Err(unavailable());
@@ -243,7 +245,7 @@ struct Gate {
 }
 impl Gate {
     async fn check(&self, action: &str, sha256: Option<String>) -> Api<Instant> {
-        let gw = self.app.gateway.as_ref().ok_or_else(offline)?;
+        let gw = self.app.providers.legacy.as_ref().ok_or_else(offline)?;
         let cfg = settings(&self.app)?;
         let b = Exchange {
             action: action.into(),

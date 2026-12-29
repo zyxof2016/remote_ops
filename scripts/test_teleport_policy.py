@@ -1,5 +1,6 @@
 """Keep the closed commissioning profile and live policy checks in sync."""
 import importlib.util
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,18 @@ spec.loader.exec_module(verify)
 
 
 class Commissioning(unittest.TestCase):
+    def test_explicit_pilot_ca_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)), \
+                patch.object(verify.subprocess, "run") as run:
+            run.return_value.stdout = b"[]"
+            verify.tctl("get", "users")
+            self.assertNotIn("SSL_CERT_FILE", run.call_args.kwargs["env"])
+            ca = Path(tmp) / "tls/pilot-ca.crt"
+            ca.parent.mkdir()
+            ca.touch()
+            verify.tctl("get", "users")
+            self.assertEqual(run.call_args.kwargs["env"]["SSL_CERT_FILE"], str(ca))
+
     def test_closed_profile(self):
         unit = (ROOT / "remote-ops-teleport.service").read_text().splitlines()
         for value in ("PrivateNetwork=yes", "NoNewPrivileges=yes", "User=rops-tp",

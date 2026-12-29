@@ -255,7 +255,7 @@ const show = (msg = "", error = false) => {
   $("notice").className = error ? "error" : "";
 };
 function clearSession() {
-  stopStation(false);workRooms=null;
+  stopStation(false);workRooms=null;focusAsset="";$("opsSummary").replaceChildren();
   clearTimeout(timer);
   generation++;
   csrf = "";
@@ -616,7 +616,7 @@ function render() {
   $("org").textContent = me.org_id;
   $("subtitle").textContent = {
     desk: "按当前账号的权限汇总告警、工单、审批和变更任务",
-    remote: "按设备申请限时诊断，跟踪服务处置、会话文件和审计回放",
+    remote: "选择设备，申请巡检或维护。每次访问按审批范围执行，结果可回放。",
     inbox: "最近 200 条站内通知，未读优先。阅读消息不会接手告警",
     probes: "查看 Agent 实际上报的服务健康和本机探针计划",
     routes: "按设备组选择站内接收人，查看值班与外部路由",
@@ -675,6 +675,7 @@ function render() {
     }
   }
   stats();
+  renderOpsSummary();
   followRequests();
   const tools = $("tools"),
     search = node("label", "search"),

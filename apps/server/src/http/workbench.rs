@@ -35,45 +35,8 @@ impl Gateway {
             self.origin.clone()
         }
     }
-    fn eligible(&self, u: &User) -> bool {
-        #[cfg(unix)]
-        if let Some(config) = &self.sandbox {
-            return config.actor == u.user;
-        }
-        let _ = u;
-        true
-    }
 }
-pub(super) fn gateway() -> anyhow::Result<Option<Arc<Gateway>>> {
-    let Some(raw) = std::env::var_os("OPS_AUDITED_TERMINAL") else {
-        return Ok(None);
-    };
-    let g: Gateway = serde_json::from_str(
-        raw.to_str()
-            .ok_or_else(|| anyhow::anyhow!("invalid gateway config"))?,
-    )?;
-    #[cfg(unix)]
-    if let Some(settings) = &g.sandbox {
-        settings.validate()?;
-    }
-    let url = reqwest::Url::parse(&g.origin)?;
-    ensure!(
-        url.scheme() == "https"
-            && url.origin().ascii_serialization() == g.origin
-            && valid_id(&g.org_id)
-            && valid_id(&g.device_id)
-            && g.token.len() >= 32
-            && g.token.bytes().all(|x| x.is_ascii_graphic()),
-        "invalid audited terminal configuration"
-    );
-    Ok(Some(Arc::new(g)))
-}
-fn connector<'a>(app: &'a App, org: &str, dev: &str) -> Api<&'a Gateway> {
-    app.gateway
-        .as_deref()
-        .filter(|g| g.org_id == org && g.device_id == dev)
-        .ok_or(Problem(409, "gateway_unavailable"))
-}
+pub(super) mod providers;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Upload {
@@ -97,6 +60,8 @@ pub(super) struct Plan {
     recovery: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     document: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gateway: Option<String>,
 }
@@ -139,6 +104,7 @@ impl Plan {
                     matches!(
                         k.as_str(),
                         "overview"
+                            | "inspection"
                             | "metrics"
                             | "services"
                             | "maintenance"
@@ -151,11 +117,27 @@ impl Plan {
                 && (!self.has("teleport") || self.actions.len() == 1)
                 && self.has("document") == self.document.is_some()
                 && self.gateway.is_none()
+                && self
+                    .provider
+                    .as_deref()
+                    .is_none_or(|id| self.has("terminal") && valid_id(id) && id != "default")
                 && self.has("maintenance") == self.probe.is_some()
                 && self.has("maintenance") == self.recovery.is_some()
                 && self.probe.as_deref().is_none_or(valid_id)
                 && self.recovery.as_deref().is_none_or(|s| label(s, 240)),
         )
+    }
+    fn connector<'a>(
+        &self,
+        app: &'a App,
+        org: &str,
+        dev: &str,
+    ) -> Api<&'a dyn providers::AccessProvider> {
+        let p = app.providers.resolve(self.provider.as_deref(), org, dev)?;
+        if self.gateway.as_ref() != Some(&p.gateway().binding()) {
+            return Err(Problem(409, "gateway_unavailable"));
+        }
+        Ok(p)
     }
     pub(super) fn check_target(&self, d: &Value) -> Api<()> {
         if self.probe.as_ref().is_some_and(|probe| {
@@ -166,6 +148,21 @@ impl Plan {
         Ok(())
     }
 }
+pub(super) fn verify(app: &App, org: &str, a: &Value) -> Api<()> {
+    if a["parameters"]["purpose"] != "workbench" {
+        return Ok(());
+    }
+    let p = parse(a["parameters"].clone())?;
+    if p.has("terminal")
+        && !p
+            .connector(app, org, remote::device_id(&a["targets"][0])?)?
+            .permits(a["applicant"].as_str().ok_or_else(bad)?)
+    {
+        return Err(Problem(403, "forbidden"));
+    }
+    Ok(())
+}
+
 pub(super) async fn prepare(
     tx: &mut Tx,
     app: &App,
@@ -182,11 +179,13 @@ pub(super) async fn prepare(
         p.host = Some(grant);
     }
     if p.has("terminal") {
-        let gateway = connector(app, &u.org, &t.device_id)?;
-        if !gateway.eligible(u) {
+        let gateway = app
+            .providers
+            .resolve(p.provider.as_deref(), &u.org, &t.device_id)?;
+        if !gateway.permits(&u.user) {
             return Err(Problem(403, "forbidden"));
         }
-        p.gateway = Some(gateway.binding());
+        p.gateway = Some(gateway.gateway().binding());
     }
     if let Some(input) = p.document.take() {
         let f: Upload = serde_json::from_value(input).map_err(|_| bad())?;
@@ -286,18 +285,10 @@ pub(super) async fn rooms(
        OR ops.allowed(d.org_id,$2,'auditor',d.group_id,d.device_id) OR ops.allowed(d.org_id,$2,'approver',NULL,NULL))
        ORDER BY r.opened_at DESC LIMIT 500")
       .bind(&u.org).bind(&u.user).bind(&u.session).fetch_all(&app.db).await?;
-    let target = app
-        .gateway
-        .as_ref()
-        .filter(|g| g.org_id == u.org && g.eligible(&u))
-        .map(|g| &g.device_id);
-    let gw = if let Some(dev) = target {
-        read::get_device(&app, &u, dev).await.ok().map(|_| dev)
-    } else {
-        None
-    };
+    let providers = app.providers.catalog(&app, &u).await?;
+    let default = providers.iter().find(|p| p["id"] == "default");
     Ok(Json(
-        json!({"items":rows,"host_profiles":teleport::profiles(&app,&u).await?,"gateway_device":gw,"isolated":gw.is_some() && app.gateway.as_ref().is_some_and(|g|g.isolated()),"now":Utc::now()}),
+        json!({"items":rows,"host_profiles":teleport::profiles(&app,&u).await?,"providers":providers,"gateway_device":default.map(|p|&p["device_id"]),"isolated":default.is_some_and(|p|p["isolated"]==true),"now":Utc::now()}),
     ))
 }
 
@@ -308,6 +299,7 @@ pub(super) enum Work {
     Pulse {},
     Leave {},
     Begin {},
+    Inspect {},
     Accept {},
     Preview {},
     Document { digest: String },
@@ -339,6 +331,60 @@ async fn join(tx: &mut Tx, u: &User, key: &str, p: &Plan) -> Api<Value> {
        .bind(&u.org).bind(key).bind(login(u)?).bind(p.minutes).fetch_optional(&mut **tx).await?.ok_or(Problem(409,"room_busy"))?;
     Ok(json!({"opened":opened,"deadline":deadline}))
 }
+async fn require_open(tx: &mut Tx, org: &str, dev: &str, key: &str, p: &Plan) -> Api<()> {
+    if p.has("maintenance") {
+        let open: bool = sqlx::query_scalar(
+            "SELECT count(*) FILTER (WHERE details->>'kind'='begin')=1
+           AND count(*) FILTER (WHERE details->>'kind'='accept')=0
+           FROM ops.audit_log WHERE org_id=$1 AND device_id=$2
+           AND action='work_event' AND details->>'approval_id'=$3",
+        )
+        .bind(org)
+        .bind(dev)
+        .bind(key)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !open {
+            return Err(Problem(409, "invalid_state"));
+        }
+    }
+    Ok(())
+}
+
+// Join only sanitized reports from the same locked snapshot. Old Agents supply health alone.
+async fn inspect(tx: &mut Tx, org: &str, dev: &str, d: &Value) -> Api<Value> {
+    let reports: Value = sqlx::query_scalar(
+        "SELECT coalesce(snapshot->'probe_reports','{}'::jsonb)
+      FROM ops.device_latest WHERE org_id=$1 AND device_id=$2 AND version=$3",
+    )
+    .bind(org)
+    .bind(dev)
+    .bind(d["snapshot_version"].as_i64())
+    .fetch_one(&mut **tx)
+    .await?;
+    let mut services = d["services"].as_array().cloned().unwrap_or_default();
+    let mut failures = 0;
+    let mut unknown = 0;
+    for service in &mut services {
+        let name = service["target"].as_str().ok_or_else(bad)?;
+        let health: ops_protocol::Health =
+            serde_json::from_value(service["health"].clone()).map_err(|_| bad())?;
+        let detail = serde_json::from_value::<ops_protocol::ProbeReport>(reports[name].clone())
+            .ok()
+            .filter(|r| r.consistent(health));
+        match health {
+            ops_protocol::Health::Unhealthy => failures += 1,
+            ops_protocol::Health::Unknown => unknown += 1,
+            _ => {}
+        }
+        service["report"] = json!(detail);
+    }
+    Ok(
+        json!({"provider":"agent","agent":d["agent_version"],"heartbeat":d["heartbeat_at"],
+        "snapshot":d["snapshot_version"],"outbox":d["outbox"],"services":services,
+        "failures":failures,"unknown":unknown}),
+    )
+}
 async fn maintain(
     tx: &mut Tx,
     u: &User,
@@ -352,9 +398,9 @@ async fn maintain(
     let probe = p.probe.as_deref().ok_or_else(bad)?;
     let dev = remote::device_id(d)?;
     let service = repair::service(d, probe).ok_or_else(bad)?;
-    let (start, done): (Option<DateTime<Utc>>, bool) = sqlx::query_as(
+    let (start, done, inspected): (Option<DateTime<Utc>>, bool,Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT max(at) FILTER (WHERE details->>'kind'='begin'),
-         coalesce(bool_or(details->>'kind'='accept'),false) FROM ops.audit_log
+         coalesce(bool_or(details->>'kind'='accept'),false),max(at) FILTER (WHERE details->>'kind'='inspect') FROM ops.audit_log
          WHERE org_id=$1 AND device_id=$2 AND action='work_event' AND details->>'approval_id'=$3",
     )
     .bind(&u.org)
@@ -366,6 +412,13 @@ async fn maintain(
         return Err(Problem(409, "invalid_state"));
     }
     if let Some(at) = start {
+        let at = if p.has("inspection") {
+            inspected
+                .filter(|t| *t > at)
+                .ok_or(Problem(409, "inspection_pending"))?
+        } else {
+            at
+        };
         for v in [&service["checked_at"], &d["heartbeat_at"]] {
             if serde_json::from_value::<DateTime<Utc>>(v.clone()).map_err(|_| bad())? <= at {
                 return Err(Problem(409, "recovery_pending"));
@@ -458,12 +511,11 @@ pub(super) async fn work(
         }
         Work::Recording {} => {
             plan.require("terminal")?;
-            let g = connector(&app, &u.org, dev)?;
-            check(plan.gateway.as_ref() == Some(&g.binding()))?;
+            let provider = plan.connector(&app, &u.org, dev)?;
             let rec:String=sqlx::query_scalar("SELECT recording_id::text FROM ops.work_tickets WHERE org_id=$1 AND approval_id=$2 AND kind='terminal' AND closed_at IS NOT NULL AND recording_id IS NOT NULL")
             .bind(&u.org).bind(&key).fetch_one(&mut *tx).await?;
             #[cfg(unix)]
-            if let Some(sandbox) = &g.sandbox {
+            if let Some(sandbox) = &provider.gateway().sandbox {
                 let sha: String = sqlx::query_scalar("SELECT details->'result'->>'sha256' FROM ops.audit_log
                      WHERE org_id=$1 AND device_id=$2 AND action='work_event' AND details->>'kind'='recorded'
                      AND details->>'approval_id'=$3 AND details->'result'->>'recording_id'=$4")
@@ -472,7 +524,7 @@ pub(super) async fn work(
                 tx.commit().await?;
                 return sandbox.playback(&rec, &sha).await;
             }
-            result["url"] = json!(format!("{}/recordings/{}", g.origin, rec));
+            result["url"] = json!(provider.replay(&rec));
             evidence = json!({"recording_id":rec});
         }
         Work::Leave {} => {
@@ -487,6 +539,7 @@ pub(super) async fn work(
                 return Err(unavailable());
             }
             teleport::verify(&app, &u.org, &a)?;
+            verify(&app, &u.org, &a)?;
             let d = remote::live(&mut tx, &u, t).await?;
             if matches!(op, Work::Join {}) {
                 evidence = join(&mut tx, &u, &key, &plan).await?;
@@ -499,6 +552,12 @@ pub(super) async fn work(
                     .bind(&u.org).bind(&key).fetch_one(&mut *tx).await?;
                     result = json!({"deadline":deadline});
                 }
+                Work::Inspect {} => {
+                    plan.require("inspection")?;
+                    require_open(&mut tx, &u.org, dev, &key, &plan).await?;
+                    result = inspect(&mut tx, &u.org, dev, &d).await?;
+                    evidence = result.clone();
+                }
                 Work::Begin {} | Work::Accept {} => {
                     evidence =
                         maintain(&mut tx, &u, &key, &plan, &d, matches!(op, Work::Accept {}))
@@ -506,30 +565,9 @@ pub(super) async fn work(
                 }
                 Work::Document { digest } | Work::Terminal { digest } => {
                     plan.require(&kind)?;
-                    if plan.has("maintenance") {
-                        let open: bool = sqlx::query_scalar(
-                            "SELECT count(*) FILTER (WHERE details->>'kind'='begin')=1
-                             AND count(*) FILTER (WHERE details->>'kind'='accept')=0
-                             FROM ops.audit_log WHERE org_id=$1 AND device_id=$2
-                             AND action='work_event' AND details->>'approval_id'=$3",
-                        )
-                        .bind(&u.org)
-                        .bind(dev)
-                        .bind(&key)
-                        .fetch_one(&mut *tx)
-                        .await?;
-                        if !open {
-                            return Err(Problem(409, "invalid_state"));
-                        }
-                    }
+                    require_open(&mut tx, u.org.as_str(), dev, &key, &plan).await?;
                     if kind == "terminal" {
-                        let g = connector(&app, &u.org, dev)?;
-                        check(plan.gateway.as_ref() == Some(&g.binding()))?;
-                        if g.isolated() {
-                            result["isolated"] = json!(true);
-                        } else {
-                            result["url"] = json!(format!("{}/launch", g.origin));
-                        }
+                        result = plan.connector(&app, &u.org, dev)?.launch();
                     }
                     evidence = issue(&mut tx, &u, &key, &kind, digest).await?;
                     result["until"] = evidence["until"].clone();
@@ -542,6 +580,14 @@ pub(super) async fn work(
         }
     }
     if !matches!(op, Work::Pulse {}) {
+        if plan.has("terminal")
+            && matches!(
+                &op,
+                Work::Join {} | Work::Recording {} | Work::Terminal { .. }
+            )
+        {
+            evidence["provider"] = json!(plan.provider.as_deref().unwrap_or("default"));
+        }
         log(&mut tx, &u, &key, dev, &kind, evidence).await?;
     }
     tx.commit().await?;
@@ -632,7 +678,12 @@ async fn exchange_inner(
     }
     let mut evidence = json!({"device_id":b.device_id,"deployment_id":b.deployment_id});
     if kind == "terminal" {
-        let g = connector(app, &org, &b.device_id)?;
+        let provider = p.connector(app, &org, &b.device_id)?;
+        if b.action != "recorded" && !provider.permits(&actor) {
+            return Err(denied());
+        }
+        evidence["provider"] = json!(p.provider.as_deref().unwrap_or("default"));
+        let g = provider.gateway();
         let rec = b
             .recording_id
             .as_deref()

@@ -52,7 +52,7 @@ struct App {
     passwords: Arc<tokio::sync::Semaphore>,
     enrollment: Option<Arc<enrollment::Settings>>,
     teleport: Option<Arc<teleport::Settings>>,
-    gateway: Option<Arc<workbench::Gateway>>,
+    providers: Arc<workbench::providers::Registry>,
 }
 #[derive(Clone)]
 struct User {
@@ -263,7 +263,7 @@ pub fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Result<Ro
     let enrollment = enrollment::settings(&origin)?;
     let app = App {
         teleport: teleport::settings()?,
-        gateway: workbench::gateway()?,
+        providers: workbench::providers::Registry::load()?,
         enrollment,
         scrape_token,
         provider,

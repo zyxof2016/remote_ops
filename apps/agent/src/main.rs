@@ -91,6 +91,7 @@ struct Local {
     config_version: u64,
     journal: Journal,
     services: BTreeMap<String, Service>,
+    reports: BTreeMap<String, ops_protocol::ProbeReport>,
 }
 impl Local {
     fn status(&self, kind: PresenceKind) -> Result<Body> {
@@ -102,6 +103,7 @@ impl Local {
             config_version: self.config_version,
             clock_trusted: true,
             services: self.services.values().cloned().collect(),
+            probe_reports: self.reports.clone(),
             degraded: dropped > 0,
             outbox: Some(ops_protocol::QueueStats {
                 events: self.journal.count(true)? as u32,
@@ -334,6 +336,7 @@ async fn run(
         config_version: profile.map_or(1, |p| p.config_version),
         journal,
         services: BTreeMap::new(),
+        reports: BTreeMap::new(),
     };
     let mut session = Session::new(&broker, &local, &counter)?;
     let sampling = local
@@ -408,8 +411,9 @@ async fn run(
                 collector=Some(c);
                 Ok(())
             },
-            Some((name,health,at))=probes.recv()=>{
-                let s=local.journal.observe(&session.tx.origin,&name,health,at,!session.ready)?;
+            Some((name,report,at))=probes.recv()=>{
+                let s=local.journal.observe(&session.tx.origin,&name,report.outcome.health(),at,!session.ready)?;
+                local.reports.insert(name.clone(),report);
                 let initial=local.services.insert(name,s).is_none();
                 if initial && session.ready {session.heartbeat(&local)}else{Ok(())}
             },

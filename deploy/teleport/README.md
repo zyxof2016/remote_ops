@@ -33,6 +33,21 @@ nsenter -t "$pid" -n -- runuser -u rops-tp -- /usr/bin/python3 -IB "$root/verify
 
 7. 核查宿主机无新监听、原进程与容器未切换、正式探针正常、采样连续。检查单元内存峰值、重启和 OOM 计数。如果影响原服务，停止本单元，保留 state 和审计材料。无需改动系统 SSH、代理、Agent、数据库或 Remote Ops 当前版本链接。
 
+## 封闭环境使用内部 CA
+
+网关也可以用专用内部 CA 为同一名称签发的叶证书。保持原有 WebAuthn RP ID，签发时同时校验 CSR 签名、名称、密钥和用途。叶证书仅用于服务端认证。CA 私钥不应进入服务器、浏览器或发布包。单次签发后销毁签发密钥的试点需要在下次到期前重新分发信任。
+
+在 tls 目录中单独放置 `pilot-ca.crt`，仅含签发方的公开证书。不要替换系统信任库。在 Teleport 专用 systemd 配置片段的 `[Service]` 下设置 `Environment=SSL_CERT_FILE=/data/remote-ops/teleport/tls/pilot-ca.crt`。重新加载单元定义并只重启该空集群。保留原密钥、叶证书和单元定义，以便一同回退。切换前确认公私钥匹配、有效期和客户端时间，使用以下命令校验。
+
+```sh
+openssl verify -x509_strict -CAfile tls/pilot-ca.crt -purpose sslserver \
+  -verify_hostname gateway.ops-pam.test tls/proxy.crt
+```
+
+`verify.py` 检测到专用 CA 后，向 tctl 和 HTTPS 检查同时指定该信任。文件无效时停止检查。没有该文件时保留原自签名验收行为。封闭检查仅在网关仍禁用登录、没有用户和节点、私有网络中只有原始两个监听端口时执行。
+
+受控登录测试另行验收。客户端密钥仅由本人在使用的 Windows 账户中生成，登记前独立核对公钥证书指纹。任何客户端证书、用户身份和真实网络信息都不应提交仓库。必须独立验证无证书、错误证书、域名不符、跨站请求和协议升级均被拒绝。浏览器证书只用于接入控制，WebAuthn 仍由本人单独完成。测试结束撤销入口并清理专用信任。
+
 ## 真实主机验收前
 
 使用独立受信域名、证书和稳定的 WebAuthn RP ID。仅改端口无法隔离同主机的 Cookie。不要将测试命名空间或自签名证书作为登录入口。依据[逐会话 MFA](https://goteleport.com/docs/zero-trust-access/authentication/per-session-mfa/)、[录像](https://goteleport.com/docs/reference/architecture/session-recording/)和[锁定](https://goteleport.com/docs/identity-governance/locking/)文档单独评审正式网关。

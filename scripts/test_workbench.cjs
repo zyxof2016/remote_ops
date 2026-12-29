@@ -60,11 +60,23 @@ module.exports = async function ({ login, url, button, click, item, title, close
       close,
       gatewayKey,
     });
+  await click(p, "申请巡检", "#opsSummary");
+  assert(await item(p, "inspection").isChecked());
+  assert(!(await item(p, "terminal").isChecked()));
+  await close(p);
   await click(p, "新建计划", "tbody");
   await title(p, "新建维护计划");
   await item(p, "metrics").uncheck();
+  await item(p, "inspection").check();
   await item(p, "document").check();
   await item(p, "terminal").check();
+  if (!process.env.OPS_TEST_TERMINAL_ROOT) {
+    await item(p, "provider").selectOption("second");
+    const catalog = (await call(p,"/workbench")).data.providers;
+    assert.deepEqual(catalog.map(x=>x.id), ["default","second"]);
+    assert(!JSON.stringify(catalog).includes("token"));
+    assert.equal((await call(audit,"/workbench")).data.providers.length,0);
+  }
   await item(p, "recovery").fill("暂停交付，核对业务探针");
   const note = "QA · isolated work note\n第二行\n";
   await item(p, "attachment").setInputFiles({
@@ -102,7 +114,18 @@ module.exports = async function ({ login, url, button, click, item, title, close
   const digest = createHash("sha256").update(token).digest("hex");
   const issue = () => call(p, route + "/work", { action: "document", digest });
   assert.equal((await issue()).status, 409);
+  assert.equal((await op(p, "inspect")).status, 409);
   await station("开始维护检查");
+  await by("执行巡检").waitFor();
+  assert.equal((await op(p, "accept")).status, 409);
+  assert.equal((await op(reviewer, "inspect")).status, 403);
+  await station("执行巡检");
+  await p.locator("#station .inspectionRow").first().waitFor();
+  const inspected=(await call(audit,route+"/events")).data.events.find(e=>e.details.kind==="inspect");
+  assert.equal(inspected.details.result.provider,"agent");
+  assert(inspected.details.result.services.some(x=>x.report?.outcome==="ok" && x.report.consecutive_failures===0));
+  console.log("PASS inspection scope, maintenance sequence and audit");
+
   await by("前往文件交付").waitFor();
   const deadline = (await call(p, "/workbench")).data.items.find((x) => x.id === id).deadline;
   assert.equal((await issue()).status, 200);
@@ -231,10 +254,11 @@ module.exports = async function ({ login, url, button, click, item, title, close
   }
   await station("申请终端交接");
   const u = new URL(await p.locator('#sheet a[target="_blank"]').getAttribute("href"));
-  assert.equal(u.origin, "https://gateway.invalid");
+  assert.equal(u.origin, "https://second.invalid");
   await close(p);
   const launch = Object.fromEntries(new URLSearchParams(u.hash.slice(1)));
-  async function gateway(action, actor = "duty", rec = "rec_123", secret = gatewayKey) {
+  const secondKey = createHash("sha256").update("second/" + gatewayKey).digest("hex");
+  async function gateway(action, actor = "duty", rec = "rec_123", secret = secondKey) {
     const r = await fetch(origin + "/api/v1/workbench/exchange", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Ops-Gateway": secret },
@@ -243,6 +267,7 @@ module.exports = async function ({ login, url, button, click, item, title, close
     return r.status;
   }
   assert.equal(await gateway("redeem", "review"), 403);
+  assert.equal(await gateway("redeem", "duty", "rec_123",gatewayKey),403);
   assert.equal(await gateway("redeem", "duty", "rec_123", "wrong"), 403);
   assert.equal(await gateway("redeem"), 200);
   assert.equal(await gateway("redeem"), 403);
@@ -252,7 +277,7 @@ module.exports = async function ({ login, url, button, click, item, title, close
   await until(async (id) => {
     const a = await api("/remote-sessions/" + id + "/events");
     const d = await api("/devices/" + a.session.targets[0].device_id);
-    const at = Date.parse(a.events.find((e) => e.details.kind === "begin").at);
+    const at = Date.parse(a.events.find((e) => e.details.kind === "inspect").at);
     return (
       Date.parse(d.heartbeat_at) > at &&
       d.services?.some((x) => Date.parse(x.checked_at) > at && x.target === a.session.parameters.probe)
@@ -260,6 +285,7 @@ module.exports = async function ({ login, url, button, click, item, title, close
   }, id);
   await station("核验维护结果");
   await p.locator("#station .guide").filter({ hasText: "维护验收已通过" }).waitFor();
+  assert.equal((await op(p,"inspect")).status,409);
   await close(reviewer);
   await reviewer.goto(url + "#remote");
   await reviewer.locator("#actions button").filter({ hasText: "在线会话" }).click();
@@ -272,7 +298,7 @@ module.exports = async function ({ login, url, button, click, item, title, close
   assert.equal(await gateway("recorded"), 200);
   assert.equal((await op(p, "join")).status, 409);
   const record = (await op(audit, "recording")).data;
-  assert.equal(record.url, "https://gateway.invalid/recordings/rec_123");
+  assert.equal(record.url, "https://second.invalid/recordings/rec_123");
   const events = (await call(audit, route + "/events")).data.events;
   for (const kind of ["join", "begin", "collect", "receipt", "accept", "redeem", "recorded", "recording"])
     assert(events.some((e) => e.details.kind === kind));

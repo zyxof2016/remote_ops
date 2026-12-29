@@ -15,6 +15,7 @@ pub struct Snapshot {
     pub degraded: bool,
     pub outbox: Option<ops_protocol::QueueStats>,
     pub services: BTreeMap<String, Service>,
+    pub probe_reports: BTreeMap<String, ops_protocol::ProbeReport>,
     pub metrics: BTreeMap<String, DateTime<Utc>>,
     pub last_metric_seq: u64,
 }
@@ -92,8 +93,19 @@ impl Latest {
                     self.snapshot.metrics.clear();
                 }
                 self.snapshot.config_version = Some(p.config_version);
+                self.snapshot.probe_reports.clear();
                 for s in &p.services {
                     self.snapshot.observe_service(s, now);
+                    // A change event can win the race against its heartbeat. Only
+                    // associate details with the exact same observation.
+                    if let Some(r) = p.probe_reports.get(&s.target).filter(|_| {
+                        self.snapshot.services.get(&s.target).is_some_and(|v| {
+                            (v.revision, v.checked_at, v.health)
+                                == (s.revision, s.checked_at, s.health)
+                        })
+                    }) {
+                        self.snapshot.probe_reports.insert(s.target.clone(), *r);
+                    }
                 }
             }
             Body::Window(w) => {
@@ -167,6 +179,7 @@ impl Snapshot {
         } else if self.services.len() >= 32 {
             return false;
         }
+        self.probe_reports.remove(&s.target);
         self.services.insert(s.target.clone(), s.clone());
         true
     }

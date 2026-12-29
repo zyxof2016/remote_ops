@@ -24,6 +24,7 @@ fn frame(n: u64) -> Frame {
             config_version: 1,
             clock_trusted: true,
             services: vec![],
+            probe_reports: Default::default(),
             degraded: false,
             outbox: None,
         }),
@@ -77,4 +78,50 @@ fn stale_or_duplicate_presence_does_not_extend_liveness() {
     hb.sent_at = at(101);
     assert_eq!(l.observe(&hb, at(101)), Decision::Update);
     assert_eq!(l.link(at(102)), "online");
+}
+
+#[test]
+fn inspection_is_optional_and_bound_to_the_observation() {
+    use ops_protocol::{Health, ProbeOutcome, ProbeReport, Service};
+    let mut f = frame(1);
+    assert!(!String::from_utf8(f.encode().unwrap())
+        .unwrap()
+        .contains("probe_reports"));
+    if let Body::Presence(p) = &mut f.body {
+        p.services.push(Service {
+            target: "web".into(),
+            revision: 2,
+            health: Health::Healthy,
+            checked_at: at(10),
+        });
+        p.probe_reports.insert(
+            "web".into(),
+            ProbeReport {
+                outcome: ProbeOutcome::Ok,
+                elapsed_ms: 5,
+                consecutive_failures: 0,
+            },
+        );
+    }
+    let mut l = Latest::pending(f.origin());
+    l.observe(
+        &Frame::decode(&f.topic(), &f.encode().unwrap()).unwrap(),
+        at(10),
+    );
+    assert_eq!(l.snapshot.probe_reports["web"].elapsed_ms, 5);
+    if let Body::Presence(p) = &mut f.body {
+        p.kind = PresenceKind::Heartbeat;
+        p.probe_reports.get_mut("web").unwrap().outcome = ProbeOutcome::Timeout;
+    }
+    f.stream_seq += 1;
+    assert!(f.encode().is_err());
+    if let Body::Presence(p) = &mut f.body {
+        p.services[0].revision = 1;
+        p.services[0].health = Health::Unhealthy;
+        p.probe_reports.get_mut("web").unwrap().consecutive_failures = 2;
+    }
+    assert!(f.encode().is_ok());
+    assert_eq!(l.observe(&f, at(11)), Decision::Update);
+    assert_eq!(l.snapshot.services["web"].health, Health::Healthy);
+    assert!(l.snapshot.probe_reports.is_empty());
 }

@@ -409,6 +409,11 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
                         "node_id":"da40a3e6-8f4f-496b-a284-a08a6a1c77ea","level":"elevated",
                         "operator":"duty","device_id":dev,"deployment_id":device["OPS_DEPLOYMENT_ID"]}]
                 })
+            if not os.getenv("OPS_TEST_TERMINAL_ROOT"):
+                import hashlib
+                extra = dict(connector, origin="https://second.invalid",
+                             token=hashlib.sha256(("second/" + connector["token"]).encode()).hexdigest())
+                serve_env["OPS_ACCESS_PROVIDERS"] = json.dumps([{"id":"second","actors":["duty"],"gateway":extra}])
             serve_env["OPS_AUDITED_TERMINAL"] = json.dumps(connector)
             server = start(SERVER, "serve", env=serve_env)
             wait_for(ready, 35)

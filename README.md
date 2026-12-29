@@ -1,5 +1,7 @@
 # Remote Ops 设备运维平台
 
+[Agent 0.2.8 巡检与可插拔审计通道](docs/MAINTENANCE_SESSIONS.md) 覆盖按设备申请、故障分类、前后核验和授权回放。升级前先部署接收端。
+
 [Agent 0.2.7 原生服务管理与自动处置](docs/AUTOMATIC_REMEDIATION.md) 说明处置方案、本地授权、单次审批、恢复验收和人工核实。
 
 [日常运维与变更验收](docs/P0_WORKFLOW.md) 包含工作台、站内通知、故障工单、独立审批、现场实施、恢复结单和 Agent 升级回退。参见[控制台跨页操作验收](docs/console/FLOW_ACCEPTANCE.md)。服务端数据库需迁移至 [0020](migrations/0020_workbench.sql)。

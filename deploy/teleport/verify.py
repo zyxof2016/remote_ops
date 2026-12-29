@@ -38,9 +38,14 @@ def private_network():
 
 
 def run_json(*args):
+    env = {"HOME": "/nonexistent", "PATH": "/usr/bin:/bin",
+           "GOMAXPROCS": "1", "GOMEMLIMIT": "96MiB"}
+    # tctl validates the proxy keypair before connecting to the local Auth service.
+    ca = ROOT / "tls/pilot-ca.crt"
+    if ca.is_file():
+        env["SSL_CERT_FILE"] = str(ca)
     result = subprocess.run(args, cwd=ROOT, check=True, capture_output=True, timeout=25,
-                            env={"HOME": "/nonexistent", "PATH": "/usr/bin:/bin",
-                                 "GOMAXPROCS": "1", "GOMEMLIMIT": "96MiB"})
+                            env=env)
     return json.loads(result.stdout)
 
 
@@ -89,8 +94,10 @@ def lock_probe():
 
 def main(test_lock):
     private_network()
+    ca = ROOT / "tls/pilot-ca.crt"
     ping = run_json("/usr/bin/curl", "--noproxy", "*", "--fail", "--silent", "--max-time", "5",
-                    "--cacert", ROOT / "tls/proxy.crt", "--resolve", HOST + ":19443:127.0.0.1",
+                    "--cacert", ca if ca.is_file() else ROOT / "tls/proxy.crt",
+                    "--resolve", HOST + ":19443:127.0.0.1",
                     "https://" + HOST + ":19443/webapi/ping")
     policy(ping, *(tctl("get", kind)[0]["spec"]
                    for kind in ("cap", "session_recording_config", "cluster_networking_config")))

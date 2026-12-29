@@ -132,6 +132,21 @@
               "minItems": 0,
               "maxItems": 32
             },
+            "probe_reports": {
+              "type": "object",
+              "maxProperties": 32,
+              "propertyNames": {"pattern":"^[a-zA-Z0-9_-]{1,64}$"},
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["outcome", "elapsed_ms", "consecutive_failures"],
+                "properties": {
+                  "outcome": {"enum":["ok","native_unhealthy","native_unknown","timeout","connect","http_redirect","http_client","http_server","http_other"]},
+                  "elapsed_ms": {"type":"integer","minimum":0,"maximum":65535},
+                  "consecutive_failures": {"type":"integer","minimum":0,"maximum":65535}
+                }
+              }
+            },
             "outbox": {
               "type": "object",
               "additionalProperties": false,

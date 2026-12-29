@@ -245,7 +245,10 @@ pub(super) async fn record(
         let (action, result) = if b.kind == Kind::Export {
             ("remote_export", Value::Null)
         } else {
-            ("remote_event", capture(&mut tx, &u, &a, &b.kind).await?)
+            {
+                workbench::verify(&app, &u.org, &a)?;
+                ("remote_event", capture(&mut tx, &u, &a, &b.kind).await?)
+            }
         };
         audit(
             &mut tx,

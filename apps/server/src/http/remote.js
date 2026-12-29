@@ -15,7 +15,7 @@ const remoteScope = (a) =>
     : "只读诊断";
 const remoteSessions = (d) =>
   approvals.filter((a) => a.action === "remote_session" && a.targets[0].device_id === d.device_id);
-const remoteOwn = (a) => a.applicant === me.user_id && ["pending", "approved"].includes(a.state);
+const remoteOwn = (a) => a.applicant === me.user_id && ["pending", "approved"].includes(a.state) && Date.parse(a.redeem_by) > workTime();
 const remoteReady = (d) =>
   !!d &&
   can("operator", d) &&
@@ -83,7 +83,7 @@ function remoteDesk(d) {
       "guide",
       "新建计划可预约维护、限定诊断范围和交付文档。快捷诊断会话从提交起 15 分钟内有效。服务恢复仍需独立审批。",
     ),
-    remoteReady(d) && !current && row(button("新建计划",()=>requestPlan(d),"primary")),
+    remoteReady(d) && !current && row(button("申请巡检",()=>requestPlan(d,true),"primary"),button("新建计划",()=>requestPlan(d))),
     node("strong", "sectionLabel", "审批授权与会话记录"),
   ];
   if (!records.length)
@@ -261,6 +261,12 @@ function remoteOutput(e) {
   const v = e.details.result,
     kind = e.details.kind;
   const line = (name, value) => name + "   " + (value ?? "—");
+  if (kind==="inspect") return [
+    line("Agent", v.agent), line("快照", v.snapshot), line("心跳", time(v.heartbeat)),
+    ...v.services.map(x => line(x.target,probeSummary(x) + " · " + time(x.checked_at))),
+    ...(v.outbox ? [line("待补报窗口 / 事件 / 累计丢弃", [v.outbox.windows,v.outbox.events,v.outbox.dropped].join(" / "))] : []),
+  ].join("\n");
+  if (kind==="begin" || kind==="accept") return [line("验收探针",v.probe.target),line("健康状态",labels[v.probe.health]),line("探测时间",time(v.probe.checked_at)),line("快照",v.snapshot)].join("\n");
   if (e.action==="work_event") return JSON.stringify(v,null,2);
   if (kind === "overview")
     return [

@@ -1,5 +1,5 @@
 use anyhow::{ensure, Result};
-use ops_protocol::{valid_id, Health};
+use ops_protocol::{valid_id, Health, ProbeOutcome as Outcome, ProbeReport};
 use reqwest::{redirect::Policy, Client, Url};
 use std::{collections::BTreeMap, env, net::IpAddr, time::Duration};
 use tokio::sync::mpsc;
@@ -33,9 +33,34 @@ pub(super) fn configured() -> Result<BTreeMap<String, Url>> {
     })
     .collect()
 }
+fn classify(native: Health, http: Option<Result<reqwest::StatusCode, reqwest::Error>>) -> Outcome {
+    match http {
+        _ if native == Health::Unhealthy => Outcome::NativeUnhealthy,
+        Some(Err(e)) if e.is_timeout() => Outcome::Timeout,
+        Some(Err(e)) if e.is_connect() => Outcome::Connect,
+        Some(Err(_)) => Outcome::HttpOther,
+        Some(Ok(s)) if s.is_redirection() => Outcome::HttpRedirect,
+        Some(Ok(s)) if s.is_client_error() => Outcome::HttpClient,
+        Some(Ok(s)) if s.is_server_error() => Outcome::HttpServer,
+        Some(Ok(s)) if !s.is_success() => Outcome::HttpOther,
+        _ if native == Health::Unknown => Outcome::NativeUnknown,
+        _ => Outcome::Ok,
+    }
+}
+fn report(outcome: Outcome, elapsed: Duration, previous: u16) -> ProbeReport {
+    ProbeReport {
+        outcome,
+        elapsed_ms: elapsed.as_millis().min(u16::MAX.into()) as u16,
+        consecutive_failures: if outcome.health() == Health::Unhealthy {
+            previous.saturating_add(1)
+        } else {
+            0
+        },
+    }
+}
 pub fn start(
     override_period: Option<u64>,
-) -> Result<mpsc::Receiver<(String, Health, chrono::DateTime<chrono::Utc>)>> {
+) -> Result<mpsc::Receiver<(String, ProbeReport, chrono::DateTime<chrono::Utc>)>> {
     let entries = configured()?;
     // A malformed optional registry must never take the telemetry publisher down.
     let native = super::native::load().unwrap_or_else(|_| {
@@ -79,24 +104,22 @@ pub fn start(
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(period));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut failures = 0;
             loop {
                 tick.tick().await;
-                let mut status = match &binding {
+                let start = std::time::Instant::now();
+                let status = match &binding {
                     Some(b) => b.health().await,
                     None => Health::Healthy,
                 };
-                if let Some(url) = &url {
-                    if !client
-                        .get(url.clone())
-                        .send()
-                        .await
-                        .is_ok_and(|r| r.status().is_success())
-                    {
-                        status = Health::Unhealthy;
-                    }
-                }
+                let http = match &url {
+                    Some(url) => Some(client.get(url.clone()).send().await.map(|r| r.status())),
+                    None => None,
+                };
+                let sample = report(classify(status, http), start.elapsed(), failures);
+                failures = sample.consecutive_failures;
                 if tx
-                    .send((name.clone(), status, ops_mqtt::now()))
+                    .send((name.clone(), sample, ops_mqtt::now()))
                     .await
                     .is_err()
                 {
@@ -110,6 +133,29 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reports_preserve_health_and_reset_streaks() {
+        for (code, expected) in [
+            (204, Outcome::Ok),
+            (302, Outcome::HttpRedirect),
+            (403, Outcome::HttpClient),
+            (503, Outcome::HttpServer),
+        ] {
+            let http = Some(Ok(reqwest::StatusCode::from_u16(code).unwrap()));
+            assert_eq!(classify(Health::Healthy, http), expected);
+        }
+        assert_eq!(
+            classify(Health::Unhealthy, Some(Ok(reqwest::StatusCode::OK))),
+            Outcome::NativeUnhealthy
+        );
+        assert_eq!(classify(Health::Unknown, None), Outcome::NativeUnknown);
+        let r = report(Outcome::Connect, Duration::from_secs(100), u16::MAX);
+        assert_eq!((r.elapsed_ms, r.consecutive_failures), (u16::MAX, u16::MAX));
+        assert_eq!(
+            report(Outcome::Ok, Duration::ZERO, 12).consecutive_failures,
+            0
+        );
+    }
     #[test]
     fn allow_local_health_endpoints_only() {
         assert!(endpoint("http://127.0.0.1:8080/ready").is_ok());

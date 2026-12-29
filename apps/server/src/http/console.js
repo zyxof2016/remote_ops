@@ -923,6 +923,7 @@ async function refresh() {
     if (seq !== generation) return;
     me = who;
     [devices, groups, alerts, approvals, windows, bindings, stage, workRooms] = data;
+    if (workRooms) workRooms.offset = Date.parse(workRooms.now) - Date.now();
     lastSync = new Date();
     unavailable = false;
     $("reconnect").hidden = true;

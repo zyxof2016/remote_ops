@@ -290,6 +290,7 @@ pub(super) async fn decide(
                 )
                 .await?;
                 teleport::verify(&a, &u.org, &current)?;
+                workbench::verify(&a, &u.org, &current)?;
                 if dual && current["first_review"].is_null() {
                     // Remain pending. The frozen scope and final reviewer are untouched.
                     sqlx::query("UPDATE ops.approvals SET version=version+1 WHERE org_id=$1 AND approval_id=$2")

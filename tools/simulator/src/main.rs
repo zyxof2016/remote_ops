@@ -55,6 +55,7 @@ async fn simulate() -> Result<()> {
                     config_version: 1,
                     clock_trusted: true,
                     services: vec![],
+                    probe_reports: Default::default(),
                     degraded: false,
                     outbox: None,
                 }))?;
