@@ -9,6 +9,7 @@ cargo build --workspace --locked
 python3 -B scripts/test_delivery.py
 python3 -B scripts/test_ops.py
 python3 -B scripts/test_teleport_audit.py
+python3 -B scripts/test_teleport_policy.py
 python3 -B scripts/ops.py doctor
 haproxy -c -f deploy/ha/haproxy.cfg
 promtool check rules deploy/platform-alerts.yml

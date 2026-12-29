@@ -16,6 +16,8 @@
 
 ## Teleport 审计对接
 
+独立网关的封闭验收、运行策略、隔离检查和回退见 [Teleport 部署说明](../deploy/teleport/README.md)。空集群自检不产生设备会话。
+
 「远程运维 → 主机权限」或设备的「运维详情 → 主机权限」可查看当前操作人的静态身份映射，组织审批人与安全管理员可在可见设备范围内复核映射。默认不配置。**真实主机登录始终禁用**。本集成只关联独立网关的审计记录。不会建立终端通道、批准 Teleport 申请、修改主机账户或下发角色。独立网关负责个人身份、MFA、强制录像、账号权限和终止连接。平台撤权只终止平台授权。撤权后仍需由网关管理员核实锁定、断开及录像留存。
 
 ### 映射与申请
@@ -50,8 +52,9 @@ python3 -IB scripts/teleport_audit.py --origin "$CONSOLE_ORIGIN" \
   --cluster "$TELEPORT_CLUSTER" --key-file "$EXPORT_CREDENTIAL_FILE" < "$AUDIT_JSONL"
 ```
 
-4. `session.start` 需要唯一的 `access_requests` 或 `identity.access_requests`、正确的 user、login 和 server_id。每条事件必须有 UID、SID、时间和集群标识。导出端可为单一来源补入已验证的集群名。结束、上传事件通过同一集群和 SID 关联，撤权后仍可接收，不能恢复权限。重复投递按事件 UID 去重。缺少 SID、申请关联或出现冲突时停下核对原始来源，禁止按账号和时间猜测。窗口之外的开始记录会提示核查。脚本不传命令、屏幕输出、个人凭据或外部链接。
-5. 在「审计回放」核对关联时间线。网关结束前显示「未确认断开」。只有开始、结束与 `session.upload` 齐全时才提供受信集群的回放入口。打开链接记入审计，录像访问仍由 Teleport 校验。上传事件不能证明录像内容完整，必须在网关核验保存、回放和权限。参考 [Teleport 会话事件](https://goteleport.com/docs/reference/audit-events/ssh-sessions/) 与 [录像说明](https://goteleport.com/docs/reference/architecture/session-recording/)。
+4. `session.start` 需要唯一的 `access_requests` 或 `identity.access_requests`、正确的 user、login 和 server_id。每条会话事件必须有 UID、SID、时间和集群标识。导出端可为单一来源补入已验证的集群名。结束、上传事件通过同一集群和 SID 关联，撤权后仍可接收，不能恢复权限。重复投递按事件 UID 去重。缺少 SID、申请关联或出现冲突时停下核对原始来源，禁止按账号和时间猜测。窗口之外的开始记录会提示核查。脚本只把有效的 `with_mfa` UUID 转为 `mfa_present=true`，不传验证器编号、命令、屏幕输出、个人凭据或外部链接。缺失时保留会话证据并显示「未验证」，排查时应核对原生认证事件。
+5. 独立导出该申请的 `lock.created`、`lock.deleted`，仅接受 `lock.target` 或旧版 `target` 精确指向该 Access Request 的记录。导出器将目标转成 `lock_request`，省略锁创建人的身份，不附 SID。仅关联已经进入工作台的审批。用户锁、角色锁或多目标锁须单独核查。锁可能过期，最近的事件仅说明过去发生过锁定或解锁。平台撤权、网关锁定、每条会话的实际断开分别核实。
+6. 在「审计回放」核对关联时间线。网关结束前显示「未确认断开」。只有开始、结束与 `session.upload` 齐全时才提供受信集群的回放入口。打开链接记入审计，录像访问仍由 Teleport 校验。上传事件不能证明录像内容完整，必须在网关核验保存、回放和权限。参考 [Teleport 会话事件](https://goteleport.com/docs/reference/audit-events/ssh-sessions/) 与 [录像说明](https://goteleport.com/docs/reference/architecture/session-recording/)。
 
 本地运行 `python3 -B scripts/test_teleport_audit.py` 和 `OPS_TEST_BENCH=1 OPS_TEST_TELEPORT=1 node scripts/test_console_flow.cjs`。后者使用临时账号与合成事件，不访问外部集群。接入真实集群前需对照实际版本确认导出字段和回放链接，验证独立登录、多因素认证、拒绝越权、录像失败中断与强制锁定。未完成前请保持主机登录禁用。
 

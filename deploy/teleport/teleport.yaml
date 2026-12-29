@@ -1,0 +1,39 @@
+# Closed commissioning profile. Keep the private network namespace in the unit.
+version: v3
+teleport:
+  nodename: ops-auth-proxy
+  data_dir: /data/remote-ops/teleport/state
+  log:
+    output: stderr
+    severity: INFO
+auth_service:
+  enabled: "yes"
+  listen_addr: 127.0.0.1:19025
+  cluster_name: ops-pam.test
+  proxy_listener_mode: multiplex
+  authentication:
+    type: local
+    local_auth: false
+    second_factors: ["webauthn"]
+    passwordless: false
+    headless: false
+    default_session_ttl: 15m
+    webauthn:
+      rp_id: gateway.ops-pam.test
+    require_session_mfa: true
+    locking_mode: strict
+  session_recording_config:
+    mode: node-sync
+  disconnect_expired_cert: true
+  client_idle_timeout: 5m
+ssh_service:
+  enabled: "no"
+proxy_service:
+  enabled: "yes"
+  web_listen_addr: 127.0.0.1:19443
+  public_addr: gateway.ops-pam.test:19443
+  https_keypairs:
+    - key_file: /data/remote-ops/teleport/tls/proxy.key
+      cert_file: /data/remote-ops/teleport/tls/proxy.crt
+  acme:
+    enabled: "no"

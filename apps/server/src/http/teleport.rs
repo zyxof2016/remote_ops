@@ -38,6 +38,7 @@ enum Level {
 
 fn uuid(s: &str) -> bool {
     s.len() == 36
+        && s != "00000000-0000-0000-0000-000000000000"
         && s.bytes().enumerate().all(|(i, c)| {
             if matches!(i, 8 | 13 | 18 | 23) {
                 c == b'-'
@@ -216,7 +217,9 @@ pub(super) fn verify(app: &App, org: &str, a: &Value) -> Api<()> {
 pub(super) struct Event {
     event: String,
     uid: String,
-    sid: String,
+    sid: Option<String>,
+    lock_request: Option<String>,
+    mfa_present: Option<bool>,
     time: DateTime<Utc>,
     cluster_name: String,
     user: Option<String>,
@@ -233,11 +236,31 @@ struct Identity {
 impl Event {
     fn kind(&self, cfg: &Settings) -> Api<&'static str> {
         if !uuid(&self.uid)
-            || !uuid(&self.sid)
             || self.cluster_name != cfg.cluster
             || self.success == Some(false)
             || self.time > Utc::now() + chrono::Duration::seconds(30)
+            || (self.mfa_present.is_some() && self.event != "session.start")
         {
+            return Err(bad());
+        }
+        if let Some(request) = &self.lock_request {
+            if !uuid(request)
+                || self.sid.is_some()
+                || self.user.is_some()
+                || self.login.is_some()
+                || self.server_id.is_some()
+                || self.identity.is_some()
+                || self.access_requests.is_some()
+            {
+                return Err(bad());
+            }
+            return match self.event.as_str() {
+                "lock.created" => Ok("teleport_lock"),
+                "lock.deleted" => Ok("teleport_unlock"),
+                _ => Err(bad()),
+            };
+        }
+        if !self.sid.as_deref().is_some_and(uuid) {
             return Err(bad());
         }
         match self.event.as_str() {
@@ -302,13 +325,17 @@ pub(super) async fn ingest(
         .bind(org)
         .fetch_one(&mut *tx)
         .await?;
-    let prior:Option<(String,Value)>=sqlx::query_as("SELECT details->>'approval_id',details->'result' FROM ops.audit_log WHERE org_id=$1 AND action='work_event'
+    let key: String = if start || e.lock_request.is_some() {
+        let request = match &e.lock_request {
+            Some(id) => id.as_str(),
+            None => e.request()?,
+        };
+        sqlx::query_scalar("SELECT approval_id::text FROM ops.approvals WHERE org_id=$1 AND action='remote_session'
+            AND scope#>>'{parameters,host,request_id}'=$2").bind(org).bind(request).fetch_optional(&mut *tx).await?.ok_or_else(bad)?
+    } else {
+        let prior:Option<(String,Value)>=sqlx::query_as("SELECT details->>'approval_id',details->'result' FROM ops.audit_log WHERE org_id=$1 AND action='work_event'
         AND details->>'kind'='teleport_start' AND details#>>'{result,sid}'=$2 AND details#>>'{result,cluster}'=$3")
         .bind(org).bind(&e.sid).bind(&cfg.cluster).fetch_optional(&mut *tx).await?;
-    let key: String = if start {
-        sqlx::query_scalar("SELECT approval_id::text FROM ops.approvals WHERE org_id=$1 AND action='remote_session'
-            AND scope#>>'{parameters,host,request_id}'=$2").bind(org).bind(e.request()?).fetch_optional(&mut *tx).await?.ok_or_else(bad)?
-    } else {
         let (key, first) = prior
             .as_ref()
             .ok_or(Problem(409, "teleport_start_missing"))?;
@@ -326,16 +353,26 @@ pub(super) async fn ingest(
         return Err(bad());
     }
     let dev = h["device_id"].as_str().ok_or_else(bad)?;
-    let mut result = json!({"cluster":cfg.cluster,"sid":e.sid,"uid":e.uid,"time":e.time});
+    let mut result = json!({"cluster":cfg.cluster,"uid":e.uid,"time":e.time});
+    if let Some(request) = &e.lock_request {
+        result["lock_request"] = json!(request);
+    } else {
+        result["sid"] = json!(e.sid);
+    }
+    if start && e.mfa_present == Some(true) {
+        result["mfa_present"] = json!(true);
+    }
     let old:Option<Value>=sqlx::query_scalar("SELECT details FROM ops.audit_log WHERE org_id=$1 AND action='work_event' AND
-        details->>'kind' IN ('teleport_start','teleport_end','teleport_upload') AND
+        details->>'kind' IN ('teleport_start','teleport_end','teleport_upload','teleport_lock','teleport_unlock') AND
         (details#>>'{result,uid}'=$2 OR (details#>>'{result,sid}'=$3 AND details->>'kind'=$4 AND details#>>'{result,cluster}'=$5))")
         .bind(org).bind(&e.uid).bind(&e.sid).bind(kind).bind(&cfg.cluster).fetch_optional(&mut *tx).await?;
     if let Some(old) = old {
         let r = &old["result"];
         if old["approval_id"] != key
             || old["kind"] != kind
-            || r["sid"] != e.sid
+            || r["sid"] != result["sid"]
+            || r["mfa_present"] != result["mfa_present"]
+            || r["lock_request"] != result["lock_request"]
             || r["uid"] != e.uid
             || r["time"] != result["time"]
         {

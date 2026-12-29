@@ -441,6 +441,7 @@ function drawStation(s) {
     ["service", "服务管理"],
     ["audit", "审计回放"],
   ]) {
+    if (p.host && (k === "files" || k === "service")) continue;
     const b = button(label, async () => {
       s.tab = k;
       await stationSync(s);

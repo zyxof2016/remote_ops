@@ -18,11 +18,15 @@ from urllib.parse import urlsplit
 def project(event, cluster):
     if not isinstance(event, dict) or event.get("cluster_name", cluster) != cluster:
         raise ValueError
-    if event.get("event") not in ("session.start", "session.end", "session.upload"):
+    lock = event.get("event") in ("lock.created", "lock.deleted")
+    if not lock and event.get("event") not in ("session.start", "session.end", "session.upload"):
         return None
     # Never forward commands, network addresses, tokens, URLs or raw identity.
     out = {"cluster_name": cluster}
-    for name in ("event", "uid", "sid", "time", "user", "server_id", "login"):
+    fields = ("event", "uid", "time")
+    if not lock:
+        fields += ("sid", "user", "server_id", "login")
+    for name in fields:
         if name in event:
             if not isinstance(event[name], str) or len(event[name]) > 256:
                 raise ValueError
@@ -31,6 +35,19 @@ def project(event, cluster):
         if event["success"] is not True:
             raise ValueError
         out["success"] = True
+    if lock:
+        # The lock creator isn't the SSH user. Never infer a session from a
+        # user/role lock. Some versions also emit a deprecated top-level target.
+        meta = event.get("lock", {})
+        if not isinstance(meta, dict):
+            raise ValueError
+        target = meta.get("target") or event.get("target")
+        if (not isinstance(target, dict) or set(target) != {"access_request"}
+                or not isinstance(target["access_request"], str)
+                or event.get("target") not in (None, {}, target)
+                or "sid" in event):
+            raise ValueError
+        out["lock_request"] = target["access_request"]
     if out["event"] == "session.start":
         identity = event.get("identity") or {}
         if not isinstance(identity, dict):
@@ -41,6 +58,14 @@ def project(event, cluster):
                 or identity.get("access_requests", requests) != requests):
             raise ValueError
         out["access_requests"] = requests
+        # Preserve evidence of MFA without exporting its device identifier.
+        mfa = event.get("with_mfa")
+        if mfa is not None:
+            if not isinstance(mfa, str) or not re.fullmatch(
+                    r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", mfa
+            ) or mfa == "00000000-0000-0000-0000-000000000000":
+                raise ValueError
+            out["mfa_present"] = True
     return out
 
 
@@ -76,7 +101,7 @@ def forward(origin, key_file, cluster, lines):
         raise SystemExit(f"未确认第 {count} 行，请检查来源、映射和事件顺序，保留原文件重试。") from exc
     finally:
         conn.close()
-    print(f"已检查 {count} 行，仅转发 SSH 会话关联事件。")
+    print(f"已检查 {count} 行，仅转发 SSH 会话与申请锁定事件。")
 
 
 if __name__ == "__main__":

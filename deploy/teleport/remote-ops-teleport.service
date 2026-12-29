@@ -1,0 +1,52 @@
+[Unit]
+Description=Remote Ops Teleport commissioning (private Auth and Proxy, no host node)
+RequiresMountsFor=/data/remote-ops/teleport
+StartLimitIntervalSec=5min
+StartLimitBurst=2
+
+[Service]
+Type=simple
+User=rops-tp
+Group=rops-tp
+WorkingDirectory=/data/remote-ops/teleport
+Environment=GOMEMLIMIT=160MiB GOMAXPROCS=2
+ExecStartPre=/data/remote-ops/teleport/bin/teleport configure --test=/data/remote-ops/teleport/teleport.yaml
+ExecStart=/data/remote-ops/teleport/bin/teleport start --config=/data/remote-ops/teleport/teleport.yaml
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=45s
+LimitNOFILE=65536
+LimitCORE=0
+TasksMax=96
+CPUQuota=20%
+CPUWeight=10
+IOWeight=10
+Nice=10
+MemoryHigh=288M
+MemoryMax=384M
+MemorySwapMax=0
+OOMScoreAdjust=600
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/data/remote-ops/teleport/state
+InaccessiblePaths=-/data/remote-ops/etc -/data/remote-ops/private -/data/remote-ops/agent -/data/remote-ops/gateway
+ProtectProc=invisible
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+SystemCallArchitectures=native

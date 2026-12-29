@@ -4,6 +4,8 @@ Object.assign(remoteKinds, {
   teleport_start: "Teleport 会话开始",
   teleport_end: "Teleport 会话结束",
   teleport_upload: "Teleport 录像上传",
+  teleport_lock: "Teleport 已记录申请锁定",
+  teleport_unlock: "Teleport 已记录解除锁定",
   teleport_replay: "申请回放链接",
 });
 Object.assign(messages, {
@@ -115,16 +117,31 @@ function requestHostAudit(d, h) {
 }
 function hostAudit(s, main) {
   const { session: a, events } = s.data;
-  main.append(
-    node("h3", "", "Teleport 审计关联"),
-    facts(hostFields(a.parameters.host)),
-    node(
-      "p",
-      "guide",
-      "平台不签发主机登录权限。结束平台授权后，请在 Teleport 核实撤权。仅以网关事件确认会话结束。",
-    ),
+  const host = a.parameters.host;
+  const details = node("details", "");
+  details.append(
+    node("summary", "", "查看身份映射与申请编号"),
+    facts(hostFields(host)),
+    node("small", "muted", "平台只关联审计记录，主机登录和锁定由独立网关负责。"),
   );
+  main.append(node("h3", "", "Teleport · " + host.user + " → " + host.login), details);
   const started = events.filter((e) => e.details.kind === "teleport_start");
+  const locks = events
+    .filter((e) => ["teleport_lock", "teleport_unlock"].includes(e.details.kind))
+    .sort((x, y) => Date.parse(y.details.result.time) - Date.parse(x.details.result.time));
+  const latest = locks[0]?.details;
+  main.append(
+    facts([
+      ["平台撤权", a.state === "revoked" ? "已撤销" : "未记录撤销"],
+      [
+        "最近网关锁事件",
+        latest
+          ? (latest.kind === "teleport_lock" ? "锁定申请" : "解除锁定") + " · " + time(latest.result.time)
+          : "未收到锁事件",
+      ],
+    ]),
+    node("small", "muted", "锁可能过期。撤权后，请在 Teleport 核查锁定状态和每条会话的结束时间。"),
+  );
   if (!started.length) main.append(node("small", "muted", "尚未收到匹配的 Teleport 会话。"));
   for (const e of started) {
     const { sid, time: at, outside_window } = e.details.result;
@@ -135,12 +152,15 @@ function hostAudit(s, main) {
     main.append(
       facts([
         ["会话编号", sid],
+        ["会话 MFA", e.details.result.mfa_present === true ? "有网关记录" : "未验证，请核查"],
         ["网关开始", time(at)],
         ["网关结束", end ? time(end.time) : "未确认断开"],
         ["录像", upload ? "收到上传事件" : "等待上传记录"],
       ]),
     );
     if (outside_window) main.append(node("p", "guide", "开始时间在平台授权窗口外，请立即核查。"));
+    if (a.state === "revoked" && !end)
+      main.append(node("p", "guide", "平台授权已撤销，网关尚未确认此会话结束。请立即核实。"));
     if (end && upload)
       main.append(
         row(

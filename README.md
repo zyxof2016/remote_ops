@@ -14,6 +14,7 @@
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
+| 独立验收 Teleport 网关 | [封闭部署、MFA 与锁定策略校验](deploy/teleport/README.md) · [工作台审计关联](docs/MAINTENANCE_SESSIONS.md#teleport-审计对接) |
 | 立即体验 | 在 Linux 或 WSL 项目根目录以普通用户运行 `python3 scripts/ops.py demo`，打开输出的 `/console` |
 | 查看依赖缺口 | `python3 scripts/ops.py doctor`，安装方式见[本地跑通](#本地跑通) |
 | 值班排查 | [台账筛选、接手告警与审批](docs/FIELD_GUIDE.md#值班人员) |

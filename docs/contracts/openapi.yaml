@@ -3704,12 +3704,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [cluster_name, event, uid, sid, time]
+              required: [cluster_name, event, uid, time]
               properties:
                 cluster_name: {type: string}
-                event: {enum: [session.start, session.end, session.upload]}
+                event: {enum: [session.start, session.end, session.upload, lock.created, lock.deleted]}
                 uid: {type: string, format: uuid}
                 sid: {type: string, format: uuid}
+                lock_request: {type: string, format: uuid, description: 仅限精确指向单一 Access Request 的锁事件}
+                mfa_present: {type: boolean, description: 仅由受信导出器根据会话开始事件的 with_mfa 字段给出}
                 time: {type: string, format: date-time}
                 user: {type: string}
                 login: {type: string}
@@ -3724,11 +3726,22 @@ paths:
                   type: object
                   properties:
                     access_requests: *teleportRequests
-              if:
-                properties:
+              oneOf:
+              - properties:
+                  event: {enum: [lock.created, lock.deleted]}
+                required: [lock_request]
+                propertyNames: {enum: [event, cluster_name, uid, time, lock_request, success]}
+              - properties:
+                  event: {enum: [session.end, session.upload]}
+                required: [sid]
+                not:
+                  anyOf:
+                  - required: [lock_request]
+                  - required: [mfa_present]
+              - properties:
                   event: {const: session.start}
-              then:
-                required: [user, login, server_id]
+                required: [sid, user, login, server_id]
+                not: {required: [lock_request]}
                 anyOf:
                 - required: [access_requests]
                 - required: [identity]
