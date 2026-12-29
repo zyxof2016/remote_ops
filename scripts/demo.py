@@ -455,7 +455,7 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
             show_console(agent)
         return
     manager.accounts(path, register)
-    broker = manager.rotation(path, register, mqtt, broker, identity, start, stop, BIN)
+    broker = manager.rotation(path, register, mqtt, broker, identity, start, stop, BIN, ready)
     if platforms:
         from platforms import exercise
         agent = exercise(manager, register, device_env, broker, identity, start, stop, stack, BIN)

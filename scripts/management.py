@@ -106,7 +106,7 @@ class Management:
             flush=True,
         )
 
-    def rotation(self, main_path, register, mqtt, broker, identity, start, stop, binaries):
+    def rotation(self, main_path, register, mqtt, broker, identity, start, stop, binaries, ready):
         api, root = self.api, self.root
         asset = dict(register, asset_code="edge-02", name="南区采集节点")
         row = api("/devices", asset, status=201)
@@ -200,29 +200,35 @@ class Management:
             status=202,
         )
         assert api(path)["state"] == "quarantined" and api(path)["link"] == "unknown"
+
+        def sql(query):
+            return self.run(
+                "psql", "-X", "-h", root, "-U", "ops", "-d", "postgres", "-qAtc", query,
+                capture_output=True, timeout=5,
+            ).stdout.strip()
+
+        previous = int(sql("SELECT epoch FROM ops.ingest_lease"))
         broker, proof = replace_policy(
             self, main_path.split("/")[-1], dev, revoked["change_id"], 2, new, None, broker, mqtt, start, stop
         )
         stop(current)
         self.run(self.server, "confirm", env=dict(env, **proof))
-        self.wait(
-            lambda: (
-                self.run(
-                    "psql",
-                    "-h",
-                    root,
-                    "-U",
-                    "ops",
-                    "-d",
-                    "postgres",
-                    "-Atc",
-                    "SELECT count(*) FROM ops.active_ingest",
-                    capture_output=True,
-                ).stdout.strip()
-                == "1"
-            ),
-            25,
-        )
+
+        def resubscribed():
+            # Poll the same pooled readiness check as startup. Reject an old
+            # subscription still visible just after the broker was stopped.
+            if not ready():
+                return False
+            count, epoch = sql("SELECT count(*),max(epoch) FROM ops.active_ingest").split("|")
+            return count == "1" and int(epoch) > previous
+
+        try:
+            self.wait(resubscribed, 25)
+        except TimeoutError as error:
+            state = sql("SELECT epoch,frozen,subscribed_at,expires_at,clock_timestamp() FROM ops.ingest_lease")
+            raise TimeoutError(
+                f"MQTT not ready after epoch {previous}: epoch|frozen|subscribed|expires|now={state}"
+            ) from error
         assert all("removal_confirmed_at" in c for c in api(certs)["items"])
         print(
             "PASS group isolation, epoch 1 -> 2, real CRL rejection, connection drain and signed broker confirmation",
