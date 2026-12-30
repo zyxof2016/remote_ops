@@ -23,6 +23,7 @@ let afterSync = null, lastTrigger=null, sheetReturn=null;
 $("app").addEventListener("click",e=>{lastTrigger=e.target.closest("button,a");},true);
 $("sheet").addEventListener("close",()=>{
   if($("sheet").open)return;
+  for(const input of $("sheet").querySelectorAll("[data-sensitive]"))input.value="";
   const el=sheetReturn;
   sheetReturn=lastTrigger=null;
   requestAnimationFrame(()=>{
@@ -88,7 +89,7 @@ function sheet(title, contents, entries = [], symbol = view) {
     const fn = actions.get(e.submitter);
     if (!fn || sending) return;
     const data = Object.fromEntries(new FormData(form)),
-      intent = data.code || data.password ? crypto.randomUUID() : JSON.stringify([e.submitter.textContent, data]);
+      intent = data.code || data.password || data.url ? crypto.randomUUID() : JSON.stringify([e.submitter.textContent, data]);
     if (intent !== prior) {
       key = crypto.randomUUID();
       prior = intent;

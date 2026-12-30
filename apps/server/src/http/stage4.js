@@ -14,9 +14,7 @@ const canView = (k) =>
       : k === "remote" && (accessData || personalFactor?.devices?.length || devices.some(historyAllowed)) ? true
       : k === "remote" || k === "incidents" || k === "repairs"
         ? !me.roles.every((r) => !["operator", "monitoring_admin", "approver", "auditor"].includes(r))
-        : k === "inbox"
-          ? me.roles.includes("operator")
-          : k === "users" || k === "bindings"
+        : k === "users" || k === "bindings"
             ? orgRole("security_admin")
             : k === "audit"
               ? me.roles.includes("auditor")
@@ -29,7 +27,7 @@ async function loadStage(who) {
   const publish = who.grants.some((g) => g.role === "release_manager" && g.scope === "org");
   const catalog = publish || who.grants.some((g) => g.role === "approver" && g.scope === "org");
   const range = auditFilter || { from: iso(Date.now() - 86400000), to: iso(Date.now()) };
-  const [rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol,board] =
+  const [rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol,board,notices] =
     await Promise.all([
       all("/alert-rules"),
       all("/duty-shifts"),
@@ -43,9 +41,11 @@ async function loadStage(who) {
       all("/incidents"),
       all("/remediation"),
       $("signInAction") ? api("/organizations") : null,
-      api("/patrols"),api("/duty-board"),
+      api("/patrols"),api("/duty-board"),api("/messages"),
     ]);
-  return { rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol, board };
+  flow.inbox = [...flow.inbox, ...notices.mail]
+    .sort((a,b) => Number(!!a.read)-Number(!!b.read) || Date.parse(b.at)-Date.parse(a.at)).slice(0,200);
+  return { notices, rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol, board };
 }
 function stageButtons(bar) {
   if (view === "rules" && orgRole("monitoring_admin"))

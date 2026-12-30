@@ -578,6 +578,7 @@ function filter(label, options, onchange, current) {
 }
 function change(key, choice = "", search = "", { source = "", result = null } = {}) {
   stopStation(true);
+  if(key==="routes" && search)noticeTab="internal";
   selectedResult = result;
   $("sheet").close();
   view = key;
@@ -650,7 +651,7 @@ function render() {
     reports: "按执行时的设备、部署和模板查看原始结果与导出报告",
     findings: "复查异常，跟踪未结事项及最近 30 天的结单",
     probes: "查看 Agent 实际上报的服务健康和本机探针计划",
-    routes: "按设备组选择站内接收人，查看值班与外部路由",
+    routes: "配置站内告警、企业微信、钉钉和邮件，跟踪投递结果",
     incidents: "接手告警，申请处置并核实恢复证据",
     repairs: "按设备管理审批后执行的动作，核对服务授权与迁移进度",
     tasks: "按设备跟踪实施、验收依据和回退结果",
@@ -691,6 +692,7 @@ function render() {
   organizationButtons(actions);
   dutyHome();
   patrolButtons(actions);
+  messageButtons(actions);
   if(view==="remote"&&device(focusAsset)&&runnable(device(focusAsset)))actions.append(button("日常巡视",()=>patrolForm([device(focusAsset)]),""));
   if(view==="duty"&&!onDuty()&&devices.some(dutyEligible)&&incoming().length)actions.append(button("独立接班",()=>dutyStart(),""));
   if (view === "desk") {
@@ -732,6 +734,7 @@ function render() {
   search.append(icon("search"), input);
   tools.replaceChildren(search);
   if (view === "releases") releaseTabs(tools);
+  if(view==="routes") messageTabs(tools);
   if (selectedResult) tools.append(node("span", "badge", selectedResult.label));
   if (view === "approvals" && approvalSource)
     tools.append(button("来自" + titles[approvalSource] + " · 显示全部来源", () => {
@@ -1006,6 +1009,10 @@ function draw() {
       node("p", "", "可更换关键词或清除筛选条件。"),
       button("清除全部筛选", () => change(view)),
     );
+  else if(view==="routes" && stage.notices.channels && noticeTab!=="internal") {
+    empty.firstChild.textContent=noticeTab==="channels"?"还没有外部渠道":"暂无外部投递记录";
+    empty.append(node("p","", !stage.notices.ready?"部署人员需先配置独立的通知加密密钥。":noticeTab==="channels"?"新增渠道后先发送测试，确认接收方再启用策略。":"发送测试或启用策略后，最近 100 条投递结果将在这里显示。"));
+  }
   else if (view === "devices") {
     if (groupChoices().length)
       empty.append(

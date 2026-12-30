@@ -4650,6 +4650,160 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /messages:
+    get:
+      operationId: listMessages
+      summary: 个人站内事项和组织监控管理员可见的脱敏渠道、策略与最近投递
+      responses:
+        '200':
+          description: 仅返回本人可见事项。接收端接受不代表已读。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mail]
+                additionalProperties: false
+                properties:
+                  mail:
+                    type: array
+                    maxItems: 200
+                    items:
+                      type: object
+                      required: [message, topic, phase, ref, at, read]
+                      properties:
+                        message: {type: string}
+                        topic: {enum: [missed, transfer, approval, handover]}
+                        phase: {type: string}
+                        ref: {type: string}
+                        at: {type: string, format: date-time}
+                        read: {type: [string, 'null'], format: date-time}
+                  ready: {type: boolean}
+                  hosts: {type: array, items: {type: string}}
+                  channels:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, version, name, kind, topics, enabled, verified, group_id, critical_only, quiet_from, quiet_until, changed]
+                      additionalProperties: false
+                      properties:
+                        id: {type: string}
+                        version: {type: integer}
+                        name: {type: string}
+                        kind: {enum: [wecom, dingtalk, email]}
+                        topics: {type: array, items: {type: string}}
+                        enabled: {type: boolean}
+                        verified: {type: [string, 'null'], format: date-time}
+                        group_id: {type: [string, 'null']}
+                        critical_only: {type: boolean}
+                        quiet_from: {type: [integer, 'null']}
+                        quiet_until: {type: [integer, 'null']}
+                        changed: {type: string, format: date-time}
+                  jobs:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [id, channel, kind, topic, phase, status, attempts, reason, next, at, updated, retry]
+                      properties:
+                        status: {enum: [queued, sending, submitted, failed, unknown, cancelled]}
+                        reason: {type: [string, 'null']}
+                        attempts: {type: integer}
+                        retry: {type: boolean}
+        default:
+          description: 操作失败
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      operationId: changeMessage
+      summary: 标记本人已读，或由组织监控管理员维护通知渠道和投递策略
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              oneOf:
+              - required: [action, name, destination]
+                additionalProperties: false
+                properties:
+                  action: {const: channel}
+                  id: {type: string}
+                  version: {type: integer}
+                  name: {type: string, maxLength: 48}
+                  destination:
+                    type: object
+                    writeOnly: true
+                    oneOf:
+                    - required: [kind, url]
+                      additionalProperties: false
+                      properties:
+                        kind: {const: wecom}
+                        url: {type: string}
+                    - required: [kind, url]
+                      additionalProperties: false
+                      properties:
+                        kind: {const: dingtalk}
+                        url: {type: string}
+                        secret: {type: string}
+                    - required: [kind, host, port, user, password, from, to]
+                      additionalProperties: false
+                      properties:
+                        kind: {const: email}
+                        host: {type: string}
+                        port: {enum: [465, 587]}
+                        user: {type: string}
+                        password: {type: string}
+                        from: {type: string}
+                        to: {type: string}
+              - required: [action, id, version, enabled, topics, critical_only]
+                additionalProperties: false
+                properties:
+                  action: {const: policy}
+                  id: {type: string}
+                  version: {type: integer}
+                  enabled: {type: boolean}
+                  topics:
+                    type: array
+                    uniqueItems: true
+                    items: {enum: [alert, missed, transfer, approval, handover]}
+                  group_id: {type: [string, 'null']}
+                  critical_only: {type: boolean}
+                  quiet_from: {type: [integer, 'null'], minimum: 0, maximum: 1439}
+                  quiet_until: {type: [integer, 'null'], minimum: 0, maximum: 1439}
+              - required: [action, id, version]
+                additionalProperties: false
+                properties:
+                  action: {enum: [archive, test]}
+                  id: {type: string}
+                  version: {type: integer}
+              - required: [action, id]
+                additionalProperties: false
+                properties:
+                  action: {enum: [read, retry]}
+                  id: {type: string}
+      responses:
+        '200':
+          description: 已提交，测试和重试的最终结果从投递记录查询
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, replayed]
+                additionalProperties: false
+                properties:
+                  id: {type: string}
+                  replayed: {type: boolean}
+        default:
+          description: 操作失败
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /duty-board:
     get:
       operationId: dutyBoard

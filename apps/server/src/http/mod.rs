@@ -7,6 +7,7 @@ mod handoff;
 mod health;
 mod incidents;
 mod manage;
+mod messages;
 mod mfa;
 pub(crate) mod oidc;
 mod organizations;
@@ -55,6 +56,7 @@ struct App {
     logins: Arc<Vec<Login>>,
     origin: String,
     totp: Option<Arc<mfa::Key>>,
+    notices: Arc<messages::Settings>,
     passwords: Arc<tokio::sync::Semaphore>,
     enrollment: Option<Arc<enrollment::Settings>>,
     teleport: Option<Arc<teleport::Settings>>,
@@ -331,7 +333,9 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
     if let Some(k) = &totp {
         k.preflight(&db).await?;
     }
+    let notices = messages::start(&db, &origin).await?;
     let app = App {
+        notices,
         totp,
         teleport: teleport::settings()?,
         providers: workbench::providers::Registry::load()?,
@@ -368,6 +372,7 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
         .route("/auth/session", get(auth::session))
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(me))
+        .route("/messages", get(messages::list).post(messages::change))
         .route("/duty-board", get(patrol::duty::board))
         .route("/patrols", get(patrol::list).post(patrol::change))
         .route("/patrols/{id}", get(patrol::report))
@@ -525,6 +530,8 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
                         include_str!("organizations.js"),
                         "\n",
                         include_str!("patrol.js"),
+                        "\n",
+                        include_str!("messages.js"),
                         "\n",
                         include_str!("duty.js"),
                         "\n",

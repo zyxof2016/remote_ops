@@ -107,6 +107,7 @@ target/debug/ops-server partitions
 | `MQTT_HOST`、`MQTT_PORT` | 平台和 Agent。Broker 主机名或 IP 须匹配证书 SAN，端口为 TLS 监听端口 |
 | `MQTT_CA`、`MQTT_CERT`、`MQTT_KEY` | 各进程使用各自的 PEM 文件路径，分别为信任根、客户端证书、对应私钥 |
 | `DATABASE_URL` | 仅平台及管理进程。`serve` 启动时须能读取 `public._sqlx_migrations`，会核对版本和校验值 |
+| `OPS_NOTICE_KEY_FILE` / `OPS_SMTP_HOSTS` | 可选。控制台配置企业微信、钉钉和邮件使用的独立密钥文件及邮件服务器许可列表，见[消息通知](docs/CONSOLE_ADMIN.md#038-消息通知) |
 | `OPS_WEBHOOKS` | 仅平台。可选的通知端点，与数据库中的组、接收人和路由版本配合使用，见[通知配置](docs/STAGE2.md#webhook-通知) |
 | `OPS_LISTEN` | 平台 HTTP 仅允许回环地址，例如 `127.0.0.1:8080` |
 | `OPS_CONSOLE_ORIGIN` | 浏览器实际访问来源。本机测试可设为 `http://127.0.0.1:8080`，与监听地址一致。默认 HTTPS |

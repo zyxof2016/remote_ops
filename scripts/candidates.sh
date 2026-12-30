@@ -29,7 +29,7 @@ if [[ -n "${OPS_PUBLIC_ORIGIN:-}" ]]; then
 fi
 install -m 644 deploy/{ops-agent.service,ops-server.service,ops-maintenance.service,ops-maintenance.timer,server.env.example,agent.env.example,windows-agent.env.example,platform-alerts.yml,oidc.example.json,rotation.example.json} "$output/server/deploy/"
 install -m 644 deploy/ha/{haproxy.cfg,mosquitto.conf} "$output/server/deploy/ha/"
-install -m 644 docs/AGENT_ENROLLMENT.md docs/FIELD_GUIDE.md docs/CONSOLE_ADMIN.md docs/MAINTENANCE_SESSIONS.md docs/P0_WORKFLOW.md docs/AGENT_AUTO_UPDATE.md deploy/console-grants.sql deploy/workflow-grants.sql deploy/console-login.sql deploy/console-organizations.sql deploy/console-patrol.sql deploy/console-duty.sql deploy/console-platform.sql deploy/console-mfa.sql scripts/{ops,database,backup_seal,authority,distribute,stage_server,portable,receive_document}.py "$output/server/"
+install -m 644 docs/AGENT_ENROLLMENT.md docs/FIELD_GUIDE.md docs/CONSOLE_ADMIN.md docs/MAINTENANCE_SESSIONS.md docs/P0_WORKFLOW.md docs/AGENT_AUTO_UPDATE.md deploy/console-grants.sql deploy/workflow-grants.sql deploy/console-login.sql deploy/console-organizations.sql deploy/console-patrol.sql deploy/console-duty.sql deploy/console-notifications.sql deploy/console-platform.sql deploy/console-mfa.sql scripts/{ops,database,backup_seal,authority,distribute,stage_server,portable,receive_document}.py "$output/server/"
 (
     cd "$output"
     find server linux_x86_64 linux_arm64 windows_x86_64 -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS

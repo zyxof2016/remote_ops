@@ -23,7 +23,10 @@ fn invalid() -> Problem {
 
 impl Key {
     pub(super) fn load() -> anyhow::Result<Option<Arc<Self>>> {
-        let Some(path) = std::env::var_os("OPS_TOTP_KEY_FILE") else {
+        Self::from_file("OPS_TOTP_KEY_FILE")
+    }
+    pub(super) fn from_file(var: &str) -> anyhow::Result<Option<Arc<Self>>> {
+        let Some(path) = std::env::var_os(var) else {
             return Ok(None);
         };
         #[cfg(unix)]
@@ -31,14 +34,14 @@ impl Key {
             use std::os::unix::fs::PermissionsExt;
             ensure!(
                 std::fs::metadata(&path)?.permissions().mode() & 0o027 == 0,
-                "TOTP key file must not be public or group writable"
+                "secret key file must not be public or group writable"
             );
         }
         let encoded = std::fs::read_to_string(path)?;
         let bytes = BASE64.decode(encoded.trim().as_bytes())?;
         ensure!(
             bytes.len() == 32 && bytes.iter().any(|v| *v != 0),
-            "invalid TOTP key file"
+            "invalid secret key file"
         );
         let key = aead::UnboundKey::new(&aead::AES_256_GCM, &bytes)
             .map_err(|_| anyhow::anyhow!("invalid TOTP key"))?;
@@ -81,7 +84,7 @@ impl Key {
         eprintln!("verified {n} restored factors");
         Ok(())
     }
-    fn seal(&self, who: &str, secret: &[u8]) -> Api<Vec<u8>> {
+    pub(super) fn seal(&self, who: &str, secret: &[u8]) -> Api<Vec<u8>> {
         let mut nonce = [0; 12];
         SystemRandom::new()
             .fill(&mut nonce)

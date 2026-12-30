@@ -259,6 +259,7 @@ function saveRoute() {
 }
 async function loadRoute() {
   const key = location.hash.slice(1);
+  const noticeLink=/^(alerts|incidents|duty)\/([a-zA-Z0-9_-]{1,64})$/.exec(key);
   const issue=/^findings\/([a-zA-Z0-9_-]{1,64})$/.exec(key);
   const approval = /^approvals\/([A-Za-z0-9_-]{1,64})$/.exec(key);
   stopStation(true);
@@ -267,12 +268,28 @@ async function loadRoute() {
   const bench = /^remote\/([A-Za-z0-9_-]{1,64})$/.exec(key);
   const config = key === "releases/configs";
   $("sheet").close();
-  view = issue?"findings":bench || inspect ? "remote" : approval ? "approvals" : config ? "releases" : Object.hasOwn(titles, key) ? key : "desk";
+  view = noticeLink?noticeLink[1]:issue?"findings":bench || inspect ? "remote" : approval ? "approvals" : config ? "releases" : Object.hasOwn(titles, key) ? key : "desk";
   releaseTab = config ? "configs" : "batches";
   query = group = approvalSource = status = "";
   selectedResult = null;
   page = 0;
   await refresh();
+  if(noticeLink&&me&&!unavailable&&location.hash.slice(1)===key&&view===noticeLink[1]){
+    const id=noticeLink[2];
+    try{
+      if(view==="alerts"){
+        const alert=alerts.find(a=>a.alert_id===id);
+        if(alert)return await timeline(alert);
+      }
+      if(view==="incidents"&&caseById(id))return caseDetail(caseById(id));
+      if(view==="duty"){
+        const shift=stage.board.shifts.find(s=>s.id===id&&!s.restricted);
+        if(shift)return dutyReport(shift);
+      }
+      show("当前列表中没有此事项。请核对登录组织、权限及最新办理状态。",true);
+    }catch(e){show(e.message,true);}
+    return;
+  }
   if(issue&&me&&!unavailable&&location.hash.slice(1)===key){try{await openIssue(issue[1]);}catch(e){show(e.message,true);}return;}
   if (bench && me && !unavailable && location.hash.slice(1)===key){
     const a=taskFor(bench[1]);

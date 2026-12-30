@@ -20,8 +20,8 @@ pub(super) async fn metrics(State(app): State<App>, headers: HeaderMap) -> Api<R
     let result=tokio::time::timeout(Duration::from_secs(2),sqlx::query(
       "SELECT EXISTS(SELECT 1 FROM ops.active_ingest) AS connected,EXISTS(SELECT 1 FROM ops.active_ingest WHERE owner_id=$1) AS leader,
        (SELECT epoch FROM ops.ingest_lease) AS epoch,
-       (SELECT count(*) FROM ops.notification_deliveries WHERE status='queued' AND next_at<=now()) AS due,
-       (SELECT count(*) FROM ops.notification_deliveries WHERE status IN ('unknown','failed') AND updated_at>=now()-interval '24 hours') AS failed,
+       (SELECT count(*) FROM ops.notification_deliveries WHERE status='queued' AND next_at<=now()) + (SELECT count(*) FROM ops.notice_jobs WHERE status='queued' AND next_at<=now()) AS due,
+       (SELECT count(*) FROM ops.notification_deliveries WHERE status IN ('unknown','failed') AND updated_at>=now()-interval '24 hours') + (SELECT count(*) FROM ops.notice_jobs WHERE status IN ('unknown','failed') AND updated>=now()-interval '24 hours') AS failed,
        (SELECT count(*) FROM ops.device_operations WHERE phase='unconfirmed') AS uncertain,
        (SELECT count(*) FROM generate_series(0,7) n WHERE NOT EXISTS(SELECT 1 FROM pg_inherits
          WHERE inhparent='ops.metric_windows'::regclass AND inhrelid=to_regclass('ops.metric_windows_'||to_char((now() AT TIME ZONE 'UTC')::date+n,'YYYYMMDD')))) AS gaps,

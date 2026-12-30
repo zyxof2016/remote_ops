@@ -46,6 +46,9 @@ def exercise(m, dev):
     find(a, "transfer", 409, recipient="observer")
     find(a, "transfer", recipient="duty")
     assert issue()["owner"] == "duty"
+    m.wait(lambda: any(n["phase"]=="patrol" and n["ref"]==f["id"]
+                       for n in call(b,path="/messages")["mail"]),15)
+    assert not any(n["ref"]==f["id"] for n in call(v,path="/messages")["mail"])
     find(v, "note", 403)
     find(b, "note")
     assert issue()["events"][-1]["actor"]=="duty"

@@ -261,7 +261,7 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
         for user, role in [("admin", "release_manager"), ("admin", "auditor"), ("backup", "operator"), ("lead", "operator")]:
             run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID=user, OPS_ROLE=role))
         run(SERVER, "route", env=dict(env, OPS_USER_ID="observer"))
-    if preview and os.getenv("OPS_TEST_MFA") in ("guide","patrol"):
+    if preview and os.getenv("OPS_TEST_MFA") in ("guide","patrol","messages"):
         # Include both roles to exercise the competing maintenance entry point.
         run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID="admin", OPS_ROLE="operator"))
     passwords = {user:secrets.token_urlsafe(20) for user in ["admin","review","duty","observer"]}
@@ -304,6 +304,9 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
                 for org, user in [("org_01", "admin"), ("org_02", "admin"), ("org_01", "observer")]]
     serve_env = {**env, **mqtt, **identity(root, "ops_server"), "OPS_LISTEN": address, "OPS_SESSIONS": json.dumps(sessions)}
     serve_env["OPS_CONSOLE_ORIGIN"] = "http://" + address
+    if preview and os.getenv("OPS_TEST_MFA") == "messages":
+        from test_messages import fixture
+        sinks = fixture(root, stack, serve_env)
     serve_env["OPS_WEBHOOKS"] = json.dumps([{"org_id": "org_01", "group_id": "north", "version": 1, "url": endpoint + "/hook"}])
     if stage4 or stage5 or stage6 or platforms or preview:
         serve_env["OPS_METRICS_TOKEN"] = secrets.token_hex(32)
@@ -476,6 +479,10 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
         wait_for(lambda: api(path)["link"] == "online", 65)
         run(sys.executable, "-B", ROOT / "scripts/ops.py", "status", "--port", str(http_port), "--metrics",
             env=dict(os.environ, OPS_METRICS_TOKEN=serve_env["OPS_METRICS_TOKEN"]))
+        if os.getenv("OPS_TEST_MFA") == "messages" and os.getenv("OPS_TEST_PATROL_API"):
+            from test_messages import exercise
+            exercise(manager, dev, sinks)
+            return
         if os.getenv("OPS_TEST_MFA") == "patrol":
             run("psql", "-Xq", "-h", root, "-U", "ops", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
                 """INSERT INTO ops.devices(org_id,device_id,group_id,owner_id,asset_code,name,target,state)

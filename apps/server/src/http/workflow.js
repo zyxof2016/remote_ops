@@ -164,10 +164,10 @@ function jobs() {
   for (const n of stage.flow.inbox.filter(inboxUnread))
     items.push([
       "站内通知",
-      labels[n.rule] || n.rule,
-      device(n.device_id)?.name,
+      noticeTitle(n),
+      noticeObject(n),
       n.at,
-      labels[n.kind],
+      noticePhase(n),
       "查看通知",
       () => noticeDetail(n),
     ]);
@@ -230,18 +230,19 @@ function workflowRows(add, matches) {
   if (view === "inbox") {
     for (const n of stage.flow.inbox) {
       const d = device(n.device_id);
-      if (fits(n) && matches(n.rule, labels[n.rule], n.device_id, d?.name))
+      if (fits(n) && matches(n.rule, noticeTitle(n), noticeObject(n), n.ref, noticePhase(n), n.device_id, d?.name))
         add(
-          pair(labels[n.rule] || n.rule, d?.name || n.device_id),
-          badge(n.kind === "fired" ? "firing" : "recovered", labels[n.kind]),
+          pair(noticeTitle(n), noticeObject(n)),
+          badge(n.message ? (n.read ? "": "pending"):n.kind === "fired" ? "firing" : "recovered", noticePhase(n)),
           time(n.at),
           n.read ? "已读" : "未读",
           button("查看通知", () => noticeDetail(n)),
         );
     }
-    return ["通知 / 设备", "事件", "时间", "阅读状态", "操作"];
+    return ["通知 / 关联对象", "事件", "时间", "阅读状态", "操作"];
   }
   if (view === "routes") {
+    if(stage.notices.channels && noticeTab!=="internal") return messageRows(add,matches);
     for (const r of stage.flow.routes) {
       if (matches(r.group_id, groupName(r.group_id), r.recipient, r.on_call))
         add(
@@ -254,7 +255,7 @@ function workflowRows(add, matches) {
             orgRole("monitoring_admin") && button("安排值班", () => planShift(null, r.group_id))),
         );
     }
-    return ["设备组", "站内通知", "当前主值", "备用接收人", "外部路由", "操作"];
+    return ["设备组", "站内通知", "当前主值", "备用接收人", "旧版 Webhook", "操作"];
   }
   if (view === "probes") {
     for (const d of devices.filter((d) => d.state === "enabled")) {
@@ -307,6 +308,7 @@ function workflowRows(add, matches) {
   return ["设备 / 变更", "任务状态", "所属批次", "验收期限", "操作"];
 }
 function noticeDetail(n) {
+  if(n.message) return messageDetail(n);
   const c = incidentFor(n.alert_id),
     a = alerts.find((x) => x.alert_id === n.alert_id);
   sheet(
@@ -340,7 +342,7 @@ function editRoute(r) {
   const desc = node(
     "p",
     "guide",
-    "触发告警时先通知当班主值，无排班时发给备用人员。恢复时优先通知工单负责人。维护窗口内按规则静默，外部渠道需由部署人员另行配置。",
+    "触发告警时先通知当班主值，无排班时发给备用人员。恢复时优先通知工单负责人。维护窗口内按规则静默，企业微信、钉钉与邮件由组织监控管理员在「外部渠道」单独配置。",
   );
   if (!picks.length && !r.recipient)
     return sheet("通知设置", [desc, ...operatorGuide()]);
