@@ -94,16 +94,18 @@ function accessButtons(actions){
 }
 if($("recoverFactor"))$("recoverFactor").onclick=()=>{
   const form=$("login").elements;
+  const org_id=$("loginOrg").value,user_id=form.user_id.value.trim();
+  if(!org_id||!user_id)return;
   form.password.value="";form.code.value="";
   sheet("验证器丢失",[
     node("p","guide","只适用于已绑定动态码的个人账号。先验证密码，登记并验证新设备，再由两名审批人分别通过已知渠道核实本人及申请编号。复核通过前原绑定保持有效。"),
-    field("组织 ID","org_id",form.org_id.value),field("用户名","user_id",form.user_id.value),
+    facts([["组织",org_id],["用户名",user_id]]),
     field("当前密码","password","",null,"password")
   ],[["登记新验证器",async f=>{
     const proof=crypto.randomUUID().replaceAll("-","")+crypto.randomUUID().replaceAll("-","");
-    const {org_id,user_id}=f;
+
     const submit=$("edit").onsubmit;
-    const draft=await api("/auth/recovery",{...f,proof});
+    const draft=await api("/auth/recovery",{org_id,user_id,...f,proof});
     if(!me && $("sheet").open && submit===$("edit").onsubmit)bindFactor(draft,{org_id,user_id,proof});
   }]],"users");
 };

@@ -995,26 +995,6 @@ function auto() {
     timer = setTimeout(auto, 5000);
   else refresh();
 }
-$("login").onsubmit = async (e) => {
-  e.preventDefault();
-  const form = e.currentTarget,
-    btn = form.querySelector("button");
-  if (!btn) return;
-  btn.disabled = true;
-  try {
-    const data = Object.fromEntries(new FormData(form));
-    data.org_id = data.org_id.trim();
-    data.user_id = data.user_id.trim();
-    form.elements.password.value = "";
-    form.elements.code.value = "";
-    csrf = (await api("/auth/login", data)).csrf;
-    await loadRoute();
-  } catch (e) {
-    $("loginError").textContent = e.message;
-  } finally {
-    btn.disabled = false;
-  }
-};
 $("logout").onclick = async () => {
   try {
     await api("/auth/logout", {});

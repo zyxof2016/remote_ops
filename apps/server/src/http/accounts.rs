@@ -210,7 +210,7 @@ pub(super) async fn update(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Activation {
-    org_id: String,
+    org_id: Option<String>,
     user_id: String,
     invitation: String,
     password: String,
@@ -259,43 +259,46 @@ pub(super) async fn activate(
     Json(b): Json<Activation>,
 ) -> Api<Json<Value>> {
     auth::check_origin(&a, &h)?;
-    if a.provider.is_some()
-        || b.invitation.len() != 64
-        || !valid_id(&b.org_id)
-        || !valid_id(&b.user_id)
-    {
+    if a.provider.is_some() || b.invitation.len() != 64 || !valid_id(&b.user_id) {
         return Err(INVALID);
     }
     let digest = auth::digest(&b.invitation);
-    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.user_invitations WHERE digest=$1 AND org_id=$2 AND user_id=$3 AND expires_at>now())")
-        .bind(&digest).bind(&b.org_id).bind(&b.user_id).fetch_one(&a.db).await?;
-    if !exists {
+    let org: String = sqlx::query_scalar(
+        "SELECT org_id::text FROM ops.user_invitations
+        WHERE digest=$1 AND user_id=$2 AND expires_at>now()",
+    )
+    .bind(&digest)
+    .bind(&b.user_id)
+    .fetch_optional(&a.db)
+    .await?
+    .ok_or(INVALID)?;
+    if b.org_id.as_ref().is_some_and(|expected| expected != &org) {
         return Err(INVALID);
     }
     let phc = hash(&a, b.password, None).await?;
     let mut tx = a.db.begin().await?;
     sqlx::query("SELECT 1 FROM ops.organizations WHERE org_id=$1 FOR UPDATE")
-        .bind(&b.org_id)
+        .bind(&org)
         .execute(&mut *tx)
         .await?;
     let n=sqlx::query("UPDATE ops.members m SET revision=revision+1 FROM ops.user_invitations i WHERE m.org_id=$1 AND m.user_id=$2 AND m.active
         AND m.org_id=i.org_id AND m.user_id=i.user_id AND i.digest=$3 AND i.expires_at>clock_timestamp()")
-        .bind(&b.org_id).bind(&b.user_id).bind(&digest).execute(&mut *tx).await?;
+        .bind(&org).bind(&b.user_id).bind(&digest).execute(&mut *tx).await?;
     if n.rows_affected() != 1 {
         return Err(INVALID);
     }
     sqlx::query("INSERT INTO ops.passwords VALUES ($1,$2,$3)")
-        .bind(&b.org_id)
+        .bind(&org)
         .bind(&b.user_id)
         .bind(phc)
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,action,outcome,trace_id,details) VALUES ($1,gen_random_uuid()::text,$2,'activate_user','ok',$3,'{}')")
-        .bind(&b.org_id).bind(&b.user_id).bind(trace).execute(&mut *tx).await?;
+        .bind(&org).bind(&b.user_id).bind(trace).execute(&mut *tx).await?;
     let granted: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM ops.current_bindings WHERE org_id=$1 AND user_id=$2)",
     )
-    .bind(&b.org_id)
+    .bind(&org)
     .bind(&b.user_id)
     .fetch_one(&mut *tx)
     .await?;

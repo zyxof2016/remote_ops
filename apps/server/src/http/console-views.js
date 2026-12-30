@@ -146,7 +146,10 @@ const messages = {
   invalid_range: "结束时间必须晚于开始时间，请缩小查询范围。",
   cursor_expired: "查询范围已变化，请刷新后重试。",
   idempotency_conflict: "本次提交与上次内容不一致，请先核对操作记录。",
-  invalid_login: "组织、用户名或密码不正确，或账号尚未授权。",
+  invalid_login: "用户名或密码不正确，或账号尚未获得有效授权。",
+  login_expired: "登录验证已过期或权限已变化，请重新登录。",
+  mfa_enforced: "组织强制启用 MFA，无法关闭个人验证。",
+  mfa_enrollment_required: "组织要求先绑定验证器，请从控制台登录。",
   login_required: "登录已过期，请重新登录。",
   forbidden: "当前账号没有此权限。",
   self_approval: "申请人和授权受益人不能审批此申请。",
@@ -255,6 +258,7 @@ const show = (msg = "", error = false) => {
   $("notice").className = error ? "error" : "";
 };
 function clearSession() {
+  resetLogin();
   personalFactor=null;
   stopStation(false);workRooms=null;accessData=null;focusAsset="";$("opsSummary").replaceChildren();
   clearTimeout(timer);
@@ -337,7 +341,7 @@ async function api(path, body, opts = {}) {
   const v = await r.json().catch(() => null);
   if (r.ok && v === null) throw new Error("服务器返回的数据不完整，请刷新重试。");
   if (!r.ok) {
-    if ((r.status === 401 || (r.status === 403 && path === "/me")) && path !== "/auth/login") {
+    if ((r.status === 401 || (r.status === 403 && path === "/me")) && !path.startsWith("/auth/login")) {
       clearSession();
       $("loginError").textContent = "会话已结束，请重新登录。";
     }
@@ -347,6 +351,7 @@ async function api(path, body, opts = {}) {
       (r.status >= 500 ? "服务暂时不可用，请稍后重试。" : "操作失败，请核对输入和权限。");
     const error = new Error(hint + (trace ? " 跟踪编号 " + trace : ""));
     error.status = r.status;
+    error.code = v?.code;
     throw error;
   }
   return v;

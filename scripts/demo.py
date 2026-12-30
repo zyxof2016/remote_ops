@@ -270,6 +270,16 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
         passwords["mfa_qa"] = secrets.token_urlsafe(20)
     for user, password in passwords.items():
         run(SERVER, "passwd", input=password, env=dict(env, OPS_USER_ID=user))
+    if preview and os.getenv("OPS_TEST_MFA") == "signin":
+        # Same username, two matching memberships, one unrelated account and one without grants.
+        for org in ("org_02", "other", "no_grants"):
+            local = dict(env, OPS_ORG_ID=org, OPS_ROLE="viewer")
+            if org != "org_02":
+                run(SERVER, "bootstrap", env=local)
+            run(SERVER, "passwd", input=secrets.token_urlsafe(20) if org == "other" else passwords["admin"], env=local)
+        run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", root, "-U", "ops", "-d", "postgres",
+            "-c", """UPDATE ops.organizations SET name=CASE org_id WHEN 'org_01' THEN '北区运维中心' ELSE '设备研发中心' END;
+                     UPDATE ops.role_bindings SET revoked_at=clock_timestamp() WHERE org_id='no_grants';""")
     # A clock adjustment during VM startup can temporarily put valid_from in the future.
     roles_created_at = float(run("psql","-X","-h",root,"-U","ops","-d","postgres","-qAtc",
         "SELECT extract(epoch FROM max(valid_from)) FROM ops.role_bindings",capture_output=True).stdout)

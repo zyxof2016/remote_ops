@@ -54,7 +54,6 @@ async function run() {
       page.on("pageerror", (e) => errors.push(e.message));
       await page.goto(address);
       for (const [key, value] of Object.entries({
-        org_id: "org_01",
         user_id: user,
         password: accounts[user],
       }))
@@ -68,6 +67,11 @@ async function run() {
     const item = (p, key) => p.locator('#fields [name="' + key + '"]');
     const title = (p, text) => p.locator("#caption").filter({ hasText: text }).waitFor();
     const close = (p) => p.locator("#close").click();
+    if (process.env.OPS_TEST_MFA === "signin") {
+      await require("./test_signin.cjs")({browser,errors,login,url,button,click,item,title,close,accounts});
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.env.OPS_TEST_MFA === "guide") {
       await require("./test_inspection.cjs")({login,url,button,click,item,title,close,accounts});
       assert.deepEqual(errors, []);

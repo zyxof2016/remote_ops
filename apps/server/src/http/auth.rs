@@ -117,6 +117,19 @@ pub(super) async fn password_limit(app: &App, org: &str, user: &str) -> Api<Stri
     }
     Ok(subject)
 }
+// Share the code budget between legacy and staged login. Failed attempts are
+// committed alongside the denial. A new proof cannot reset this counter.
+pub(super) async fn check_login_code_limit(tx: &mut manage::Tx, org: &str, user: &str) -> Api<()> {
+    let attempts:i32=sqlx::query_scalar("INSERT INTO ops.login_limits AS l VALUES($1,1,clock_timestamp()+interval '1 minute')
+            ON CONFLICT(subject) DO UPDATE SET attempts=CASE WHEN l.reset_at<=clock_timestamp() THEN 1 ELSE l.attempts+1 END,
+            reset_at=CASE WHEN l.reset_at<=clock_timestamp() THEN clock_timestamp()+interval '1 minute' ELSE l.reset_at END RETURNING attempts")
+            .bind(digest(&format!("signin-otp:{}:{}",org,user))).fetch_one(&mut **tx).await?;
+    if attempts > 6 {
+        return Err(Problem(429, "too_many_attempts"));
+    }
+    Ok(())
+}
+
 pub(super) async fn login(
     State(app): State<App>,
     Extension(Trace(trace)): Extension<Trace>,
@@ -130,10 +143,11 @@ pub(super) async fn login(
     if !valid_id(&c.org_id) || !valid_id(&c.user_id) || c.password.len() > 1024 {
         return Err(Problem(401, "invalid_login"));
     }
-    let subject = password_limit(&app, &c.org_id, &c.user_id).await?;
+    password_limit(&app, &c.org_id, &c.user_id).await?;
     let phc: Option<String> = sqlx::query_scalar(
         "SELECT phc FROM ops.passwords JOIN ops.members USING(org_id,user_id)
-        WHERE org_id=$1 AND user_id=$2 AND active",
+        WHERE org_id=$1 AND user_id=$2 AND active AND EXISTS
+        (SELECT FROM ops.current_bindings WHERE org_id=$1 AND user_id=$2)",
     )
     .bind(&c.org_id)
     .bind(&c.user_id)
@@ -141,48 +155,84 @@ pub(super) async fn login(
     .await?;
     let valid = password_ok(&app, phc.clone(), c.password).await?;
     let mut tx = app.db.begin().await?;
-    let token = format!("{}{}", id(), id());
-    let mut failed = None;
-    if valid && app.totp.is_some() {
-        sqlx::query("SELECT 1 FROM ops.organizations WHERE org_id=$1 FOR UPDATE")
-            .bind(&c.org_id)
-            .fetch_one(&mut *tx)
-            .await?;
-        if mfa::enabled(&mut tx, &c.org_id, &c.user_id).await? {
-            if c.code.is_empty() {
-                return Err(Problem(401, "mfa_required"));
-            }
-            match mfa::consume(&mut tx, &app, &c.org_id, &c.user_id, &c.code, None).await {
-                Ok(()) => {
-                    sqlx::query("SELECT set_config('remote_ops.verified_login',$1,true)")
-                        .bind(digest(&token))
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                Err(e) => failed = Some(e),
-            }
+    if !valid {
+        if phc.is_some() {
+            login_audit(&mut tx, &c.org_id, &c.user_id, &trace, false).await?;
+            tx.commit().await?;
         }
+        return Err(Problem(401, "invalid_login"));
     }
-    if phc.is_some() {
-        sqlx::query(
-            "INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,action,outcome,trace_id,details)
-          VALUES($1,gen_random_uuid()::text,$2,'login',$3,$4,'{}')",
-        )
-        .bind(&c.org_id)
-        .bind(&c.user_id)
-        .bind(if valid && failed.is_none() {
-            "ok"
-        } else {
-            "denied"
-        })
-        .bind(trace)
-        .execute(&mut *tx)
+    lock_org(&mut tx, &c.org_id).await?;
+    let bound = app.totp.is_some() && mfa::enabled(&mut tx, &c.org_id, &c.user_id).await?;
+    if bound {
+        if c.code.is_empty() {
+            return Err(Problem(401, "mfa_required"));
+        }
+        check_login_code_limit(&mut tx, &c.org_id, &c.user_id).await?;
+        if let Err(e) = mfa::consume(&mut tx, &app, &c.org_id, &c.user_id, &c.code, None).await {
+            login_audit(&mut tx, &c.org_id, &c.user_id, &trace, false).await?;
+            tx.commit().await?;
+            return Err(e);
+        }
+    } else if mfa::policy_state(&mut tx, &c.org_id).await?.0 {
+        return Err(Problem(401, "mfa_enrollment_required"));
+    }
+    issue(
+        tx,
+        &app,
+        &c.org_id,
+        &c.user_id,
+        &trace,
+        &phc.ok_or(Problem(401, "invalid_login"))?,
+        bound,
+    )
+    .await
+}
+
+pub(super) async fn lock_org(tx: &mut manage::Tx, org: &str) -> Api<()> {
+    sqlx::query("SELECT 1 FROM ops.organizations WHERE org_id=$1 FOR UPDATE")
+        .bind(org)
+        .fetch_one(&mut **tx)
         .await?;
+    Ok(())
+}
+pub(super) async fn login_audit(
+    tx: &mut manage::Tx,
+    org: &str,
+    user: &str,
+    trace: &str,
+    ok: bool,
+) -> Api<()> {
+    sqlx::query(
+        "INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,action,outcome,trace_id,details)
+          VALUES($1,gen_random_uuid()::text,$2,'login',$3,$4,'{}')",
+    )
+    .bind(org)
+    .bind(user)
+    .bind(if ok { "ok" } else { "denied" })
+    .bind(trace)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn issue(
+    mut tx: manage::Tx,
+    app: &App,
+    org: &str,
+    user: &str,
+    trace: &str,
+    phc: &str,
+    verified: bool,
+) -> Api<Response> {
+    let token = format!("{}{}", id(), id());
+    if verified {
+        sqlx::query("SELECT set_config('remote_ops.verified_login',$1,true)")
+            .bind(digest(&token))
+            .execute(&mut *tx)
+            .await?;
     }
-    if !valid || failed.is_some() {
-        tx.commit().await?;
-        return Err(failed.unwrap_or(Problem(401, "invalid_login")));
-    }
+    login_audit(&mut tx, org, user, trace, true).await?;
     sqlx::query("DELETE FROM ops.web_sessions WHERE idle_until<=now() OR expires_at<=now()")
         .execute(&mut *tx)
         .await?;
@@ -194,8 +244,8 @@ pub(super) async fn login(
        (SELECT 1 FROM ops.current_bindings b WHERE b.org_id=p.org_id AND b.user_id=p.user_id)
        FOR SHARE OF p,m",
     )
-    .bind(&c.org_id)
-    .bind(&c.user_id)
+    .bind(org)
+    .bind(user)
     .bind(digest(&token))
     .bind(phc)
     .execute(&mut *tx)
@@ -203,12 +253,14 @@ pub(super) async fn login(
     if ok.rows_affected() != 1 {
         return Err(Problem(401, "invalid_login"));
     }
-    sqlx::query("DELETE FROM ops.login_limits WHERE subject=$1")
-        .bind(subject)
+    sqlx::query("DELETE FROM ops.login_limits WHERE subject IN ($1,$2,$3)")
+        .bind(digest(&format!(":{user}")))
+        .bind(digest(&format!("{org}:{user}")))
+        .bind(digest(&format!("signin-otp:{org}:{user}")))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let cookie = session_cookie(&app, &token);
+    let cookie = session_cookie(app, &token);
     Ok(([("set-cookie", cookie)], Json(json!({"csrf":csrf(&token)}))).into_response())
 }
 
@@ -232,9 +284,17 @@ pub(super) async fn authorize(app: &App, method: Method, h: &HeaderMap, trace: &
     let (org, user, secret, session) = if let Some(l) =
         app.logins.iter().find(|l| matches_secret(token, &l.token))
     {
-        if app.totp.is_some() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM ops.console_totp WHERE org_id=$1 AND user_id=$2 AND enabled_at IS NOT NULL)")
-            .bind(&l.org_id).bind(&l.user_id).fetch_one(&app.db).await? {
-            return Err(Problem(403,"mfa_required"));
+        let required: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM ops.console_login_policy WHERE org_id=$1 AND required)",
+        )
+        .bind(&l.org_id)
+        .fetch_one(&app.db)
+        .await?;
+        let bound=app.totp.is_some() && sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT FROM ops.console_totp WHERE org_id=$1 AND user_id=$2 AND enabled_at IS NOT NULL)"
+        ).bind(&l.org_id).bind(&l.user_id).fetch_one(&app.db).await?;
+        if required || bound {
+            return Err(Problem(403, "mfa_required"));
         }
         (l.org_id.clone(), l.user_id.clone(), l.csrf.clone(), None)
     } else {

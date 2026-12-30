@@ -39,6 +39,7 @@ module.exports=async ({login,url,button,click,item,title,close,accounts})=>{
   request.redeem_by=request.authorized_until;
   assert.equal((await call(p,"/approvals",request)).status,403);
   await click(p,"个人安全","header");
+  await p.getByRole("switch",{name:"个人登录 MFA"}).click();
   await item(p,"password").fill(accounts.observer);
   await click(p,"下一步");
   await title(p,"绑定验证器");
@@ -134,8 +135,15 @@ module.exports=async ({login,url,button,click,item,title,close,accounts})=>{
   await title(admin,"已授权");
   await click(p,"退出","header");
   await p.locator("#signin").waitFor();
-  for (const [k,v] of Object.entries({...loginRequest,code:await next()}))await p.locator('#login [name="'+k+'"]').fill(v);
-  await click(p,"登录","#login");
+  async function passwordStep(){
+    await p.locator('#login [name="user_id"]').fill(loginRequest.user_id);
+    await p.locator('#login [name="password"]').fill(loginRequest.password);
+    await click(p,"登录","#login");
+    await p.locator('#login [name="code"]').waitFor();
+  }
+  await passwordStep();
+  await p.locator('#login [name="code"]').fill(await next());
+  await click(p,"验证并登录","#login");
   await p.locator("#app").waitFor();
   console.log("PASS forced dual approval and new login with password plus native TOTP");
   const sequence=(await call(p,events)).body.events.map(e=>e.details.event_no);
@@ -186,8 +194,9 @@ module.exports=async ({login,url,button,click,item,title,close,accounts})=>{
   console.log("PASS stable ordering, remove, cancel session, grant, renewal and stale revocation guard");
   await click(p,"退出","header");
   await p.locator("#signin").waitFor();
+  await passwordStep();
   await click(p,"验证器丢失","#login");
-  for (const [k,v] of Object.entries(loginRequest))await item(p,k).fill(v);
+  await item(p,"password").fill(loginRequest.password);
   await click(p,"登记新验证器");
   await title(p,"验证新设备");
   const replacement=authenticator(await p.locator(".factorManual code").textContent());
@@ -207,8 +216,9 @@ module.exports=async ({login,url,button,click,item,title,close,accounts})=>{
     await title(person,i?"已执行":"待复核");
     if(!i)assert.equal(await button(person,"批准").count(),0);
   }
-  for (const [k,v] of Object.entries({...loginRequest,code:await replacement()}))await p.locator('#login [name="'+k+'"]').fill(v);
-  await click(p,"登录","#login");
+  await passwordStep();
+  await p.locator('#login [name="code"]').fill(await replacement());
+  await click(p,"验证并登录","#login");
   await p.locator("#app").waitFor();
   console.log("PASS owner replacement with two independent reviews and sign-in with new factor");
 };

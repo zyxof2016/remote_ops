@@ -73,7 +73,8 @@ def exercise(url, session, cfg, signer, grant, contracts):
     call("/users/review", {"action": "disable", "reason": "last"}, 409, rev=2)
     call("/users/review", {"action": "invite", "reason": "protected"}, 403, rev=2)
     other = call("/users", dict(person, user_id="view", display_name="巡检", first_approver=False))
-    assert not activate(other)["granted"]
+    activate(dict(other, org_id="wrong_org"), 422)
+    assert not call("/auth/activate", dict(user_id="view", invitation=other["invitation"], password=pwd))["granted"]
     login("view", status=401)
 
     def stamp(days):

@@ -15,6 +15,7 @@ mod register;
 mod release;
 mod remote;
 pub(crate) mod repair;
+mod signin;
 mod teleport;
 mod workbench;
 mod workflow;
@@ -128,6 +129,9 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         "/workbench/exchange"
             | "/teleport/audit"
             | "/auth/login"
+            | "/auth/login/start"
+            | "/auth/login/complete"
+            | "/auth/login/enroll"
             | "/auth/recovery"
             | "/auth/activate"
             | "/enrollment/redeem"
@@ -270,6 +274,35 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
         totp.is_none() || provider.is_none(),
         "TOTP requires local password authentication"
     );
+    if provider.is_none() {
+        sqlx::query(
+            "SELECT choices,required FROM ops.console_signins,ops.console_login_policy LIMIT 0",
+        )
+        .execute(&db)
+        .await
+        .map_err(|_| anyhow::anyhow!("apply deploy/console-login.sql and check runtime grants"))?;
+        if totp.is_none() {
+            let enforced: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM ops.console_login_policy WHERE required)",
+            )
+            .fetch_one(&db)
+            .await?;
+            let factors: bool =
+                sqlx::query_scalar("SELECT to_regclass('ops.console_totp') IS NOT NULL")
+                    .fetch_one(&db)
+                    .await?;
+            let enrolled = factors
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM ops.console_totp WHERE enabled_at IS NOT NULL)",
+                )
+                .fetch_one(&db)
+                .await?;
+            ensure!(
+                !enforced && !enrolled,
+                "local MFA is in use, restore OPS_TOTP_KEY_FILE"
+            );
+        }
+    }
     if let Some(k) = &totp {
         k.preflight(&db).await?;
     }
@@ -292,6 +325,10 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
         .route("/auth/recovery", post(access::recovery))
         .route("/inspection-access", get(access::list).post(access::remove))
         .route("/auth/login", post(auth::login))
+        .route("/auth/login/start", post(signin::start))
+        .route("/auth/login/complete", post(signin::complete))
+        .route("/auth/login/enroll", post(signin::enroll))
+        .route("/auth/mfa/policy", post(mfa::policy))
         .route("/auth/activate", post(accounts::activate))
         .route("/auth/mfa", get(mfa::status).post(mfa::change))
         .route("/auth/password", post(accounts::password))
@@ -447,6 +484,8 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
                         include_str!("access.js"),
                         "\n",
                         include_str!("inspection.js"),
+                        "\n",
+                        include_str!("signin.js"),
                         "\n",
                         include_str!("console.js")
                     ),

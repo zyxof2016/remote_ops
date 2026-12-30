@@ -13,7 +13,7 @@ cargo build --workspace --locked
 python3 scripts/demo.py --management-only --keep
 ```
 
-打开脚本打印的 `/console` 地址，组织填 `org_01`。在另一个终端执行脚本显示的 `cat …/accounts` 获取本轮随机密码。该文件仅当前用户可读，退出测试后清理。不要在聊天或日志中传递密码。
+打开脚本打印的 `/console` 地址，登录时自动匹配组织 `org_01`。在另一个终端执行脚本显示的 `cat …/accounts` 获取本轮随机密码。该文件仅当前用户可读，退出测试后清理。不要在聊天或日志中传递密码。
 
 | 临时账号 | 已授予的测试权限 |
 | --- | --- |

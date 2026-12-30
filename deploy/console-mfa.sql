@@ -37,7 +37,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
  IF NEW.provider_tag IS NULL
     AND current_setting('remote_ops.verified_login',true) IS DISTINCT FROM NEW.digest
-    AND EXISTS (SELECT FROM ops.console_totp WHERE org_id=NEW.org_id AND user_id=NEW.user_id AND enabled_at IS NOT NULL)
+    AND (EXISTS (SELECT FROM ops.console_totp WHERE org_id=NEW.org_id AND user_id=NEW.user_id AND enabled_at IS NOT NULL)
+         OR EXISTS (SELECT FROM ops.console_login_policy WHERE org_id=NEW.org_id AND required))
  THEN RAISE EXCEPTION 'second factor required' USING ERRCODE='insufficient_privilege';
  END IF;
  RETURN NEW;

@@ -124,6 +124,22 @@
         overflow: hidden;
         box-shadow: 0 20px 60px #15324c10;
       }
+      #loginCredentials,#loginSetup {display:grid;gap:15px}
+      #login #loginHint {font-size:13px;margin-top:-10px;overflow-wrap:anywhere}
+      #login input,#login select,#signInAction {min-height:44px}
+      #login #loginError:empty {display:none}
+      #loginError {overflow-wrap:anywhere}
+      #login .loginLinks {display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+      .loginLinks .link {font-size:13px;padding:3px;min-height:28px}
+      #login #loginOtp input {font-size:18px;letter-spacing:.18em;font-variant-numeric:tabular-nums}
+      #loginOtp input::placeholder {letter-spacing:normal;font-size:14px}
+      #signin:has(#loginSetup:not([hidden])) {margin:16px auto}
+      .factorSwitch {display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid var(--line);border-radius:10px;padding:14px}
+      .factorSwitch button {flex:none;display:inline-flex;gap:8px;min-height:38px;cursor:pointer}
+      .factorSwitch button:disabled {cursor:default;opacity:1}
+      .factorSwitch button::after {content:"";display:block;border-radius:20px;width:32px;height:18px;background:radial-gradient(circle at 9px 9px,white 6px,transparent 7px),#788d9e}
+      .factorSwitch button[aria-checked=true]::after {background:radial-gradient(circle at 23px 9px,white 6px,transparent 7px),var(--teal)}
+      @media(max-width:480px){#signin #login{padding:22px}#signin{margin:24px auto}.factorSwitch{flex-wrap:wrap}}
       #signin .logo {
         padding: 26px 32px;
         background: #10283e;
@@ -982,17 +998,24 @@
     <div id="signin" hidden>
       <div class="logo"></div>
       <form id="login">
-        <h2>登录管理控制台</h2>
+        <h2 id="loginTitle">登录管理控制台</h2>
         <!-- login-start -->
-        <label>组织 ID<input required name="org_id" maxlength="64" autocomplete="organization" /></label>
-        <label>用户名<input required name="user_id" maxlength="64" autocomplete="username" /></label>
-        <label>密码<input required type="password" name="password" autocomplete="current-password" /></label>
-        <label>动态码（已绑定时填写）<input name="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" pattern="[0-9]{6}" /></label>
+        <p class="muted" id="loginHint" role="status">使用账号和密码登录，系统会自动匹配可用组织。</p>
+        <div id="loginCredentials">
+          <label>用户名<input required name="user_id" maxlength="64" autocomplete="username" autocapitalize="off" spellcheck="false" /></label>
+          <label>密码<input required type="password" name="password" maxlength="1024" autocomplete="current-password" /></label>
+        </div>
+        <label id="orgPicker" hidden>选择组织<select required disabled id="loginOrg"></select></label>
+        <div id="loginSetup" hidden></div>
+        <label id="loginOtp" hidden>验证器动态码<input disabled required name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="输入六位数字" pattern="[0-9]{6}" /></label>
         <p class="error" role="alert" id="loginError"></p>
-        <button class="primary">登录</button>
-        <button type="button" class="link" id="recoverFactor">验证器丢失</button>
-        <button type="button" class="link" id="activateUser">使用邀请码设置密码</button>
-        <a href="/" class="link">使用只读令牌查看监控</a>
+        <button id="signInAction" class="primary">登录</button>
+        <div class="loginLinks">
+          <button type="button" class="link" id="backLogin" hidden>返回登录</button>
+          <button type="button" class="link" id="recoverFactor" hidden>验证器丢失</button>
+          <button type="button" class="link" id="activateUser">使用邀请码设置密码</button>
+          <a href="/" id="monitorLogin" class="link">只读监控</a>
+        </div>
         <!-- login-end -->
       </form>
     </div>

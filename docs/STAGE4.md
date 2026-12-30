@@ -13,7 +13,7 @@ cargo build --workspace --locked
 python3 scripts/demo.py --stage4 --check-contracts --keep
 ```
 
-看到“管理控制台”后打开脚本打印的 `/console` 地址。组织填 `org_01`，按终端提示读取本次随机密码。在独立浏览器会话分别登录 `admin` 与 `review`。`duty` 是北组值班员。`Ctrl+C` 退出时清理临时数据，去掉 `--keep` 可自动结束。另用 `python3 scripts/demo.py --systemd --check-contracts` 回归上一阶段。
+看到“管理控制台”后打开脚本打印的 `/console` 地址。登录时自动匹配组织 `org_01`，按终端提示读取本次随机密码。在独立浏览器会话分别登录 `admin` 与 `review`。`duty` 是北组值班员。`Ctrl+C` 退出时清理临时数据，去掉 `--keep` 可自动结束。另用 `python3 scripts/demo.py --systemd --check-contracts` 回归上一阶段。
 
 [验收脚本](../scripts/stage4.py) 先验证第三阶段的登记、授权和换证，再启动两台独立的 Agent。首次复跑默认对同一版二进制做签名验证并切换配置。如果本机保留可信的旧版 Agent，可在运行脚本时将 `OPS_TEST_PREVIOUS_AGENT` 指向它，试点就会从旧版切换。测试运行本机构建产物，并逐字节摘要核对导出包。
 

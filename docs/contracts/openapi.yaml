@@ -20,7 +20,6 @@ paths:
             schema:
               type: object
               required:
-              - org_id
               - user_id
               - invitation
               - password
@@ -694,6 +693,8 @@ paths:
                 properties:
                   available: {type: boolean}
                   enabled: {type: boolean}
+                  required: {type: boolean, description: 当前组织强制登录 MFA}
+                  policy_version: {type: integer, minimum: 0}
                   devices:
                     type: array
                     items:
@@ -758,10 +759,116 @@ paths:
         '422': {$ref: '#/components/responses/E422'}
         '429': {$ref: '#/components/responses/E429'}
         '503': {$ref: '#/components/responses/E503'}
+  /auth/login/start:
+    post:
+      operationId: startLocalLogin
+      summary: 验证本地账号和密码，返回可用组织及一次性登录凭据
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordStep'
+      responses:
+        '200':
+          description: 不签发会话。仅返回匹配凭据且授权有效的组织。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginOptions'
+        '400': {$ref: '#/components/responses/E400'}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '409': {$ref: '#/components/responses/E409'}
+        '412': {$ref: '#/components/responses/E412'}
+        '422': {$ref: '#/components/responses/E422'}
+        '429': {$ref: '#/components/responses/E429'}
+        '503': {$ref: '#/components/responses/E503'}
+  /auth/login/enroll:
+    post:
+      operationId: enrollAtLogin
+      summary: 强制 MFA 时为尚未绑定的账号生成验证器绑定材料
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginChoice'
+      responses:
+        '200':
+          description: 仅在选定组织要求首次绑定时可用，禁止记录响应正文。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginEnrollment'
+        '400': {$ref: '#/components/responses/E400'}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '409': {$ref: '#/components/responses/E409'}
+        '412': {$ref: '#/components/responses/E412'}
+        '422': {$ref: '#/components/responses/E422'}
+        '429': {$ref: '#/components/responses/E429'}
+        '503': {$ref: '#/components/responses/E503'}
+  /auth/login/complete:
+    post:
+      operationId: completeLocalLogin
+      summary: 核对组织、登录凭据和动态码，成功后写入会话 Cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginCompletion'
+      responses:
+        '200':
+          description: 一次成功登录消耗整张凭据，无法再选择其他组织。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionCsrf'
+        '400': {$ref: '#/components/responses/E400'}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '409': {$ref: '#/components/responses/E409'}
+        '412': {$ref: '#/components/responses/E412'}
+        '422': {$ref: '#/components/responses/E422'}
+        '429': {$ref: '#/components/responses/E429'}
+        '503': {$ref: '#/components/responses/E503'}
+  /auth/mfa/policy:
+    post:
+      operationId: changeLoginMfaPolicy
+      summary: 组织级安全管理员核验本人密码与当前动态码后更改强制策略
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginPolicyChange'
+      responses:
+        '200':
+          description: 开启时结束未绑定人员的本地登录会话，取消后保留个人绑定。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginPolicyResult'
+        '400': {$ref: '#/components/responses/E400'}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '409': {$ref: '#/components/responses/E409'}
+        '412': {$ref: '#/components/responses/E412'}
+        '422': {$ref: '#/components/responses/E422'}
+        '429': {$ref: '#/components/responses/E429'}
+        '503': {$ref: '#/components/responses/E503'}
   /auth/login:
     post:
       operationId: login
-      summary: 账号登录并写入会话 Cookie
+      summary: 兼容指定组织的登录，首次强制绑定需使用分步登录流程
       security: []
       requestBody:
         required: true
@@ -5326,6 +5433,71 @@ components:
           type: string
           format: date-time
       additionalProperties: false
+    PasswordStep:
+      type: object
+      additionalProperties: false
+      required: [user_id, password]
+      properties:
+        user_id: {$ref: '#/components/schemas/Id'}
+        password: {type: string, maxLength: 1024, writeOnly: true}
+    LoginOptions:
+      type: object
+      additionalProperties: false
+      required: [challenge, expires_in, organizations]
+      properties:
+        challenge: {type: string, pattern: '^[0-9a-f]{64}$'}
+        expires_in: {const: 180}
+        organizations:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [org_id, name, mfa]
+            properties:
+              org_id: {$ref: '#/components/schemas/Id'}
+              name: {type: string}
+              mfa: {enum: [none, verify, enroll]}
+    LoginChoice:
+      type: object
+      additionalProperties: false
+      required: [challenge, org_id]
+      properties:
+        challenge: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true}
+        org_id: {$ref: '#/components/schemas/Id'}
+    LoginCompletion:
+      type: object
+      additionalProperties: false
+      required: [challenge, org_id]
+      properties:
+        challenge: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true}
+        org_id: {$ref: '#/components/schemas/Id'}
+        code: {type: string, pattern: '^([0-9]{6})?$', writeOnly: true}
+    LoginEnrollment:
+      type: object
+      additionalProperties: false
+      required: [secret, qr, width]
+      properties:
+        secret: {type: string, pattern: '^[A-Z2-7]{32}$'}
+        qr: {type: string, pattern: '^[01]+$'}
+        width: {type: integer, minimum: 21, maximum: 177}
+    LoginPolicyChange:
+      type: object
+      additionalProperties: false
+      required: [required, version, password, code]
+      properties:
+        required: {type: boolean}
+        version: {type: integer, minimum: 0}
+        password: {type: string, maxLength: 1024, writeOnly: true}
+        code: {type: string, pattern: '^[0-9]{6}$', writeOnly: true}
+    LoginPolicyResult:
+      type: object
+      additionalProperties: false
+      required: [required, version, ended_sessions]
+      properties:
+        required: {type: boolean}
+        version: {type: integer, minimum: 1}
+        ended_sessions: {type: integer, minimum: 0}
     LoginRequest:
       type: object
       additionalProperties: false

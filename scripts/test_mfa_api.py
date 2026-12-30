@@ -9,10 +9,23 @@ import time
 def exercise(manager):
     assert manager.root.name.startswith("ops-demo-")
     api = manager.api
+    credentials = {"user_id": "mfa_qa", "password": manager.passwords["mfa_qa"]}
+    options = api("/auth/login/start", credentials, who=None)
+    assert [(x["org_id"], x["mfa"]) for x in options["organizations"]] == [("org_01", "none")]
+    selection = {"org_id": "org_01", "challenge": options["challenge"]}
+    api("/auth/login/complete", dict(selection, org_id="org_02"), who=None, status=401)
+    api("/auth/login/enroll", selection, who=None, status=401)
+    api("/auth/login/complete", selection, who=None)
+    api("/auth/login/complete", selection, who=None, status=401)
+    stale = api("/auth/login/start", credentials, who=None)
+    manager.run("psql", "-X", "-h", manager.root, "-U", "ops", "-d", "postgres", "-qAtc",
+                "UPDATE ops.console_signins SET expires_at=now()-interval '1 minute' WHERE user_id='mfa_qa'")
+    api("/auth/login/complete", dict(selection, challenge=stale["challenge"]), who=None, status=401)
+    print("PASS password discovery, organization scope and single-use expiring proof", flush=True)
     first = manager.login("mfa_qa")
     other = manager.login("mfa_qa")
     password = manager.passwords["mfa_qa"]
-    assert api("/auth/mfa", who=first) == {"available": True, "enabled": False, "devices": []}
+    assert api("/auth/mfa", who=first) == {"available": True, "enabled": False, "devices": [], "required": False, "policy_version": 0}
     create = {"action": "begin", "password": password}
     api("/auth/mfa", create, who=first, csrf=False, status=403)
     api("/auth/mfa", dict(create, password="wrong"), who=first, status=403)

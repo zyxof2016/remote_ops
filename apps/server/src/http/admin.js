@@ -86,7 +86,6 @@ if ($("activateUser"))
     sheet(
       "设置登录密码",
       [
-        field("组织 ID", "org_id", login.org_id.value),
         field("用户名", "user_id", login.user_id.value),
         field("一次性邀请码", "invitation", "", null, "password"),
         ...passwordFields(),
@@ -95,9 +94,8 @@ if ($("activateUser"))
         [
           "设置密码",
           async (data) => {
-            for (const key of ["org_id", "user_id", "invitation"]) data[key] = data[key].trim();
+            for (const key of ["user_id", "invitation"]) data[key] = data[key].trim();
             const result = await api("/auth/activate", passwordData(data));
-            login.org_id.value = data.org_id;
             login.user_id.value = data.user_id;
             login.password.value = "";
             $("loginError").textContent = result.granted
@@ -297,6 +295,8 @@ function adminButtons(bar) {
       );
     }
   }
+  if (view === "users" && personalFactor?.available && orgRole("security_admin"))
+    bar.append(button("登录安全", loginSecurity));
   if (view === "users") bar.append(button("添加用户", () => newAccount(), "primary", "plus"));
   if (["versions", "installers"].includes(view)) {
     if (!stage.catalogInfo.available) {

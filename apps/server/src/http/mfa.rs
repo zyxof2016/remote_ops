@@ -200,13 +200,14 @@ pub(super) async fn status(
     }
     let mut tx = begin(&app, &u).await?;
     let active = enabled(&mut tx, &u.org, &u.user).await?;
+    let (required, version) = policy_state(&mut tx, &u.org).await?;
     let devices:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('device_id',c.device_id,'deployment_id',c.deployment_id,'valid_until',c.valid_until)
         FROM ops.console_inspectors c JOIN ops.deployments d USING(org_id,device_id,deployment_id)
         WHERE c.org_id=$1 AND c.user_id=$2 AND d.ended_at IS NULL AND c.valid_until>now() AND ops.visible_device(c.org_id,c.user_id,c.device_id)")
         .bind(&u.org).bind(&u.user).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"available":true,"enabled":active,"devices":devices}),
+        json!({"available":true,"enabled":active,"devices":devices,"required":required,"policy_version":version}),
     ))
 }
 
@@ -235,6 +236,101 @@ pub(super) fn draft(app: &App, org: &str, user: &str) -> Api<(Vec<u8>, Value)> {
         json!({"secret":secret,"qr":bits,"width":qr.width()}),
     ))
 }
+pub(super) async fn begin_factor(
+    tx: &mut Tx,
+    app: &App,
+    org: &str,
+    user: &str,
+    session: &str,
+) -> Api<Value> {
+    let (sealed, display) = draft(app, org, user)?;
+    let n=sqlx::query("INSERT INTO ops.console_totp AS f(org_id,user_id,sealed,pending_login,pending_until)
+               VALUES($1,$2,$3,$4,clock_timestamp()+interval '5 minutes')
+               ON CONFLICT(org_id,user_id) DO UPDATE SET sealed=$3,pending_login=$4,pending_until=excluded.pending_until
+               WHERE f.enabled_at IS NULL")
+                .bind(org).bind(user).bind(sealed).bind(session).execute(&mut **tx).await?;
+    if n.rows_affected() != 1 {
+        return Err(Problem(409, "mfa_bound"));
+    }
+    Ok(display)
+}
+
+pub(super) async fn policy_state(tx: &mut Tx, org: &str) -> Api<(bool, i64)> {
+    Ok(
+        sqlx::query_as("SELECT required,version FROM ops.console_login_policy WHERE org_id=$1")
+            .bind(org)
+            .fetch_optional(&mut **tx)
+            .await?
+            .unwrap_or((false, 0)),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Policy {
+    required: bool,
+    version: i64,
+    password: String,
+    code: String,
+}
+
+pub(super) async fn policy(
+    State(app): State<App>,
+    Extension(u): Extension<User>,
+    Json(b): Json<Policy>,
+) -> Api<Json<Value>> {
+    limit(&app, &u).await?;
+    let mut tx = begin(&app, &u).await?;
+    manage::require(&mut tx, &u, "security_admin", None, None).await?;
+    let saved: String =
+        sqlx::query_scalar("SELECT phc FROM ops.passwords WHERE org_id=$1 AND user_id=$2")
+            .bind(&u.org)
+            .bind(&u.user)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    if b.password.len() > 1024 || !auth::password_ok(&app, Some(saved), b.password).await? {
+        return Err(Problem(403, "invalid_current_password"));
+    }
+    let mut tx = begin(&app, &u).await?;
+    manage::require(&mut tx, &u, "security_admin", None, None).await?;
+    let (old, version) = policy_state(&mut tx, &u.org).await?;
+    manage::same(version, b.version)?;
+    if old == b.required {
+        return Err(Problem(409, "policy_changed"));
+    }
+    consume(&mut tx, &app, &u.org, &u.user, &b.code, None).await?;
+    sqlx::query(
+        "INSERT INTO ops.console_login_policy(org_id,required,version) VALUES($1,$2,$3)
+        ON CONFLICT(org_id) DO UPDATE SET required=excluded.required,version=excluded.version",
+    )
+    .bind(&u.org)
+    .bind(b.required)
+    .bind(version + 1)
+    .execute(&mut *tx)
+    .await?;
+    // Existing enrolled users already authenticated with a second factor.
+    let ended = if b.required {
+        sqlx::query("DELETE FROM ops.web_sessions s WHERE org_id=$1 AND provider_tag IS NULL
+            AND NOT EXISTS(SELECT FROM ops.console_totp f WHERE f.org_id=s.org_id AND f.user_id=s.user_id AND f.enabled_at IS NOT NULL)")
+            .bind(&u.org).execute(&mut *tx).await?.rows_affected()
+    } else {
+        0
+    };
+    audit(
+        &mut tx,
+        &u,
+        None,
+        "login_mfa_policy",
+        json!({"required":b.required,"previous":old,"version":version+1,"ended_sessions":ended}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"required":b.required,"version":version+1,"ended_sessions":ended}),
+    ))
+}
+
 pub(super) async fn change(
     State(app): State<App>,
     Extension(u): Extension<User>,
@@ -256,15 +352,7 @@ pub(super) async fn change(
     let mut tx = begin(&app, &u).await?;
     let result = match body {
         Change::Begin { .. } => {
-            let (sealed, display) = draft(&app, &u.org, &u.user)?;
-            let n=sqlx::query("INSERT INTO ops.console_totp AS f(org_id,user_id,sealed,pending_login,pending_until)
-               VALUES($1,$2,$3,$4,clock_timestamp()+interval '5 minutes')
-               ON CONFLICT(org_id,user_id) DO UPDATE SET sealed=$3,pending_login=$4,pending_until=excluded.pending_until
-               WHERE f.enabled_at IS NULL")
-                .bind(&u.org).bind(&u.user).bind(sealed).bind(session).execute(&mut *tx).await?;
-            if n.rows_affected() != 1 {
-                return Err(Problem(409, "mfa_bound"));
-            }
+            let display = begin_factor(&mut tx, &app, &u.org, &u.user, session).await?;
             audit(&mut tx, &u, None, "mfa_begin", json!({})).await?;
             display
         }
@@ -282,6 +370,9 @@ pub(super) async fn change(
             json!({"enabled":true})
         }
         Change::Disable { code, .. } => {
+            if policy_state(&mut tx, &u.org).await?.0 {
+                return Err(Problem(403, "mfa_enforced"));
+            }
             consume(&mut tx, &app, &u.org, &u.user, &code, None).await?;
             sqlx::query("DELETE FROM ops.console_totp WHERE org_id=$1 AND user_id=$2")
                 .bind(&u.org)

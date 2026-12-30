@@ -17,27 +17,72 @@ function otpInput() {
     maxLength:6, pattern:"[0-9]{6}", placeholder:"输入六位数字"});
   return f;
 }
+function securitySwitch(label, description, checked, action, locked = false) {
+  const toggle = button(checked ? "已开启" : "已关闭", action, "");
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-label", label);
+  toggle.setAttribute("aria-checked", String(checked));
+  toggle.disabled = locked;
+  const line = node("div", "factorSwitch");
+  line.append(pair(label, description), toggle);
+  return line;
+}
+function currentPassword() {
+  const input=field("本人当前密码","password","",null,"password");
+  input.lastChild.autocomplete="current-password";
+  input.lastChild.maxLength=1024;
+  return input;
+}
+function loginSecurity() {
+  const {enabled, required, policy_version} = personalFactor;
+  const changePolicy = () => sheet(required ? "取消全员强制 MFA" : "强制全员开启 MFA",[
+    facts([["组织",me.org_id],["操作人",me.user_id]]),
+    node("p","guide",required ? "取消后，已绑定用户登录仍须动态码，个人可自行关闭。受控巡检仍须二次验证。" :
+      "未绑定用户的本地登录会话将失效，再登录时须先扫码绑定。已绑定用户不能自行关闭。请确认员工能使用验证器。"),
+    currentPassword(),otpInput()
+  ],[[required ? "确认取消强制" : "确认强制开启",async data=>{
+    const result=await api("/auth/mfa/policy",{...data,version:policy_version,required:!required});
+    return result.required ? "已强制开启登录 MFA，结束未绑定会话 "+result.ended_sessions+" 个。" : "已允许个人管理登录 MFA，原有绑定保留。";
+  },"danger"]],"users");
+  sheet("登录安全 · "+me.org_id,[
+    securitySwitch("强制全员开启 MFA","仅适用于当前组织的本地密码登录。",required,changePolicy,!enabled),
+    node("p","guide",required ? "所有用户登录时必须验证动态码。未绑定的用户须先完成绑定。" :
+      "用户可在「个人安全」中选择是否开启 MFA。受控巡检始终需要本人动态码。"),
+    !enabled && node("p","guide","修改组织策略前，请先为本人绑定验证器。"),
+    !enabled && sheetActions(button("绑定本人验证器",bindPersonal,"primary"))
+  ],[],"users");
+}
 function personalSecurity() {
-  const active = personalFactor?.enabled;
-  const password = field("本人当前密码","password","",null,"password");
-  password.lastChild.autocomplete = "current-password";
-  password.lastChild.maxLength = 1024;
-  sheet("个人安全 · 动态码", [
-    facts([["当前账号",me.org_id+" / "+me.user_id],["动态码",active?"已绑定":"未绑定"]]),
-    node("p","guide", active ? "登录和每次进入受控巡检都要使用新的动态码。解除绑定将退出全部登录，原巡检审批失效。" :
-      "准备好支持 TOTP 的验证器。核验当前密码后，用本人手机扫码。绑定后再次登录需要密码和动态码。"),
-    password, active && otpInput(),
-  ], active ? [["解除绑定并退出",async f=>{
+  const {enabled,required} = personalFactor;
+  sheet("个人安全 · 动态码",[
+    facts([["当前账号",me.org_id+" / "+me.user_id]]),
+    securitySwitch("个人登录 MFA",required ? "组织已强制开启，无法自行关闭。" :
+      enabled ? "登录时需要密码和验证器动态码。" : "开启后，登录时需额外验证动态码。",
+      enabled,enabled ? disablePersonal : bindPersonal,required && enabled),
+    node("p","guide","进入受控巡检时，还需要一组新的本人动态码。验证器丢失时，可在登录验证页申请恢复。")
+  ],[],"users");
+}
+function disablePersonal() {
+  sheet("关闭个人登录 MFA",[
+    node("p","guide","关闭会解除当前组织的验证器绑定，退出本人全部登录并撤销原巡检审批。再次巡检前需重新绑定。"),
+    currentPassword(),otpInput()
+  ],[["解除绑定并退出",async f=>{
     await api("/auth/mfa",{action:"disable",...f});
     clearSession();
     $("loginError").textContent="已解除绑定，请重新登录。";
-  },"danger"]] : [["下一步",async f=>{
+  },"danger"]],"users");
+}
+function bindPersonal() {
+  sheet("开启个人登录 MFA",[
+    node("p","guide","准备好支持 TOTP 的验证器。核验当前密码后，用本人手机扫码。"),
+    currentPassword()
+  ],[["下一步",async f=>{
     const token=csrf, form=$("edit").onsubmit;
     const enrollment=await api("/auth/mfa",{action:"begin",password:f.password});
-    if (me && csrf===token && $("sheet").open && form===$("edit").onsubmit) bindFactor(enrollment);
+    if (me && csrf===token && form===$("edit").onsubmit && $("sheet").open) bindFactor(enrollment);
   }]],"users");
 }
-function bindFactor({width,qr,secret},recovery=null) {
+function factorImage({width,qr,secret}) {
   const canvas=node("canvas","factorQr"), ctx=canvas.getContext("2d");
   const scale=6;
   canvas.width=canvas.height=(width+8)*scale;
@@ -50,6 +95,10 @@ function bindFactor({width,qr,secret},recovery=null) {
   const manual=node("details","factorManual");
   manual.append(node("summary","","无法扫码？查看手动密钥"),node("code","",secret),
     node("small","muted","时间型 · SHA1 · 6 位 · 30 秒"));
+  return {canvas,manual};
+}
+function bindFactor(enrollment,recovery=null) {
+  const {canvas,manual}=factorImage(enrollment);
   sheet(recovery?"验证新设备":"绑定验证器",[
     node("p","guide","用验证器扫描二维码，5 分钟内完成验证。仅限本人查看，切勿转发或截图。"),
     canvas, manual, recovery&&field("再次核验当前密码","password","",null,"password"),otpInput(),
@@ -57,6 +106,7 @@ function bindFactor({width,qr,secret},recovery=null) {
     if(recovery){
       const result=await api("/auth/recovery",{...recovery,...f});
       const message="新验证器已核验，仍需两人复核。请本人向审批人分别核对 "+result.ticket+"，截止 "+time(result.redeem_by)+"。通过后使用新动态码登录。";
+      resetLogin(true);
       $("loginError").textContent=message;
       if($("sheet").open)sheet("已提交恢复申请",[node("p","guide",message),facts([["申请编号",result.approval_id]])],[],"users");
       return;
@@ -70,7 +120,7 @@ function bindFactor({width,qr,secret},recovery=null) {
 function requestInspection(d) {
   const c=nomination(d);
   if(!c || !inspectionReady(d)) return show("设备或申请资格暂不可用，请刷新核对。",true);
-  if(!personalFactor.enabled) return personalSecurity();
+  if(!personalFactor.enabled) return bindPersonal();
   const level=field("授权范围","inspection_level","routine",[
     ["routine","基础巡检 · 1 人审批 · 15 分钟"],
     ["extended","扩展巡检 · 2 人审批 · 5 分钟"],

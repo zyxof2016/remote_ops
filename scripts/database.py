@@ -133,6 +133,7 @@ def backup(directory):
                         "--exclude-table-data=ops.package_chunks",
                         "--exclude-table-data=ops.oidc_requests",
                         "--exclude-table-data=ops.login_limits",
+                        "--exclude-table-data=ops.console_signins",
                         "--exclude-table-data=ops.agent_activation",
                         "--exclude-table-data=ops.console_rebind",
                     ],

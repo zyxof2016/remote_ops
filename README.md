@@ -25,7 +25,7 @@
 | 检查平台是否就绪 | 在平台主机运行 `python3 scripts/ops.py status --port 8080`，参见[故障定位](docs/FIELD_GUIDE.md#故障定位) |
 | 上线部署 | [身份、主备、交付与回退](docs/STAGE6.md) · [上线评审](docs/PRODUCTION_READINESS.md) |
 
-快速体验自动检查依赖并构建，创建仅绑定本机的临时 PostgreSQL、Broker、平台和一台采集本机数据的 Agent。组织填 `org_01`，按终端提示在另一终端读取本轮随机账号。`admin` 管理、`duty` 值班、`review` 复核、`observer` 只读。按 Ctrl+C 退出并清理。已有最新调试构建可直接用 `python3 scripts/demo.py --preview`，跳过构建。故障切换、吊销和补传测试另见下方完整联调。
+快速体验自动检查依赖并构建，创建仅绑定本机的临时 PostgreSQL、Broker、平台和一台采集本机数据的 Agent。登录时自动匹配组织 `org_01`，按终端提示在另一终端读取本轮随机账号。`admin` 管理、`duty` 值班、`review` 复核、`observer` 只读。按 Ctrl+C 退出并清理。已有最新调试构建可直接用 `python3 scripts/demo.py --preview`，跳过构建。故障切换、吊销和补传测试另见下方完整联调。
 
 查看[新版界面与操作验收截图](docs/USABILITY.md)。
 
@@ -55,7 +55,7 @@ python3 scripts/demo.py --keep
 ```
 
 1. [联调脚本](scripts/demo.py) 在私有临时目录启动独立 PostgreSQL 和 Mosquitto，签发短期测试证书，创建两个组织、管理员和只读用户。数据库只使用本地 Unix 套接字。HTTP、MQTT 只监听 IPv4 回环地址，端口随机分配。可用空间充足时优先选择 `/dev/shm`，可用 `OPS_TMPDIR` 指定其他短路径。
-2. 完整测试通常需要 3 分钟左右。看到“管理控制台”后打开脚本打印的 `/console` 地址。组织填 `org_01`，在另一终端执行脚本显示的 `cat …/accounts` 读取本轮随机账号密码。`admin` 发起并执行申请，`review` 独立审批，`duty` 仅值守北组，`observer` 只读。根路径 `/` 仍接受临时只读令牌。
+2. 完整测试通常需要 3 分钟左右。看到“管理控制台”后打开脚本打印的 `/console` 地址。登录时自动匹配组织 `org_01`，在另一终端执行脚本显示的 `cat …/accounts` 读取本轮随机账号密码。`admin` 发起并执行申请，`review` 独立审批，`duty` 仅值守北组，`observer` 只读。根路径 `/` 仍接受临时只读令牌。
 3. 按 `Ctrl+C` 停止并清理本轮数据、密钥和进程。只做自动验收可用 `python3 scripts/demo.py`，结束后自动清理。测试会故意中断连接和拒绝跨设备发布，Broker 可能记录断连和 TLS EOF。请以各项 PASS 和脚本退出码为准。
 
 复跑第六阶段请运行 `python3 scripts/demo.py --stage6 --check-contracts`，增加 `pg_basebackup` 及契约检查依赖。默认启动 32 个独立 Agent 进程。启用 HAProxy 的热切换及跨平台升级分别见[第六阶段验收](docs/STAGE6.md#本地复跑)。

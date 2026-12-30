@@ -68,7 +68,7 @@ function inspectionGuide(d, current) {
       action(own ? "续期巡检资格" : "申请巡检资格", () => grantInspection(own, d)));
   }
   if (!personalFactor.enabled) return inspectionCard(1, [0], "先绑定个人验证器",
-    "申请会话前须绑定本人动态码。绑定成功后回到本设备继续。", action("绑定巡检动态码", personalSecurity));
+    "申请会话前须绑定本人动态码。绑定成功后回到本设备继续。", action("绑定巡检动态码", bindPersonal));
   if (!inspectionReady(d)) return inspectionCard(1, [0], "等待设备就绪", inspectionHint(d), check);
   return inspectionCard(1, [0], "申请本次只读巡检", "资格至 " + time(access.valid_until) +
     " · 基础巡检需 1 人审批，进入后最长 15 分钟。", action("申请受控巡检", () => requestInspection(d)));
