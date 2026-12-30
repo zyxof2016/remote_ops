@@ -94,7 +94,8 @@ function accessButtons(actions){
 }
 if($("recoverFactor"))$("recoverFactor").onclick=()=>{
   const form=$("login").elements;
-  const org_id=$("loginOrg").value,user_id=form.user_id.value.trim();
+  const selected=signInProof?.organizations.find(o=>o.org_id===$("loginOrg").value);
+  const org_id=selected?.home_org||$("loginOrg").value,user_id=form.user_id.value.trim();
   if(!org_id||!user_id)return;
   form.password.value="";form.code.value="";
   sheet("验证器丢失",[

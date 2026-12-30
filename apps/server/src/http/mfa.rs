@@ -139,10 +139,15 @@ pub(super) async fn limit(app: &App, u: &User) -> Api<()> {
     if app.totp.is_none() || u.session.is_none() {
         return Err(Problem(403, "mfa_unavailable"));
     }
+    let home: String = sqlx::query_scalar("SELECT ops.console_home($1,$2)")
+        .bind(&u.org)
+        .bind(&u.user)
+        .fetch_one(&app.db)
+        .await?;
     let attempts:i32=sqlx::query_scalar("INSERT INTO ops.login_limits AS l VALUES($1,1,now()+interval '1 minute')
         ON CONFLICT(subject) DO UPDATE SET attempts=CASE WHEN l.reset_at<=now() THEN 1 ELSE l.attempts+1 END,
         reset_at=CASE WHEN l.reset_at<=now() THEN now()+interval '1 minute' ELSE l.reset_at END RETURNING attempts")
-        .bind(auth::digest(&format!("totp:{}:{}",u.org,u.user))).fetch_one(&app.db).await?;
+        .bind(auth::digest(&format!("totp:{}:{}",home,u.user))).fetch_one(&app.db).await?;
     if attempts > 6 {
         return Err(Problem(429, "too_many_attempts"));
     }
@@ -150,7 +155,7 @@ pub(super) async fn limit(app: &App, u: &User) -> Api<()> {
 }
 
 pub(super) async fn enabled(tx: &mut Tx, org: &str, user: &str) -> Api<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.console_totp WHERE org_id=$1 AND user_id=$2 AND enabled_at IS NOT NULL)")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.console_totp WHERE org_id=ops.console_home($1,$2) AND user_id=$2 AND enabled_at IS NOT NULL)")
         .bind(org).bind(user).fetch_one(&mut **tx).await?)
 }
 
@@ -165,6 +170,8 @@ pub(super) async fn consume(
     pending: Option<&str>,
 ) -> Api<()> {
     let key = app.totp.as_ref().ok_or_else(unavailable)?;
+    let root = organizations::home(tx, org, user).await?;
+    let org = root.as_str();
     let (mut sealed, last): (Vec<u8>, Option<i64>) = sqlx::query_as(
         "SELECT sealed,last_step FROM ops.console_totp WHERE org_id=$1 AND user_id=$2
          AND ( ($3::text IS NULL AND enabled_at IS NOT NULL)
@@ -201,13 +208,14 @@ pub(super) async fn status(
     let mut tx = begin(&app, &u).await?;
     let active = enabled(&mut tx, &u.org, &u.user).await?;
     let (required, version) = policy_state(&mut tx, &u.org).await?;
+    let locked = organizations::factor_locked(&mut tx, &u).await?;
     let devices:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('device_id',c.device_id,'deployment_id',c.deployment_id,'valid_until',c.valid_until)
         FROM ops.console_inspectors c JOIN ops.deployments d USING(org_id,device_id,deployment_id)
         WHERE c.org_id=$1 AND c.user_id=$2 AND d.ended_at IS NULL AND c.valid_until>now() AND ops.visible_device(c.org_id,c.user_id,c.device_id)")
         .bind(&u.org).bind(&u.user).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"available":true,"enabled":active,"devices":devices,"required":required,"policy_version":version}),
+        json!({"available":true,"enabled":active,"locked":locked,"devices":devices,"required":required,"policy_version":version}),
     ))
 }
 
@@ -243,6 +251,8 @@ pub(super) async fn begin_factor(
     user: &str,
     session: &str,
 ) -> Api<Value> {
+    let root = organizations::home(tx, org, user).await?;
+    let org = root.as_str();
     let (sealed, display) = draft(app, org, user)?;
     let n=sqlx::query("INSERT INTO ops.console_totp AS f(org_id,user_id,sealed,pending_login,pending_until)
                VALUES($1,$2,$3,$4,clock_timestamp()+interval '5 minutes')
@@ -282,12 +292,13 @@ pub(super) async fn policy(
     limit(&app, &u).await?;
     let mut tx = begin(&app, &u).await?;
     manage::require(&mut tx, &u, "security_admin", None, None).await?;
-    let saved: String =
-        sqlx::query_scalar("SELECT phc FROM ops.passwords WHERE org_id=$1 AND user_id=$2")
-            .bind(&u.org)
-            .bind(&u.user)
-            .fetch_one(&mut *tx)
-            .await?;
+    let saved: String = sqlx::query_scalar(
+        "SELECT phc FROM ops.console_credentials WHERE org_id=$1 AND user_id=$2",
+    )
+    .bind(&u.org)
+    .bind(&u.user)
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
     if b.password.len() > 1024 || !auth::password_ok(&app, Some(saved), b.password).await? {
         return Err(Problem(403, "invalid_current_password"));
@@ -312,7 +323,7 @@ pub(super) async fn policy(
     // Existing enrolled users already authenticated with a second factor.
     let ended = if b.required {
         sqlx::query("DELETE FROM ops.web_sessions s WHERE org_id=$1 AND provider_tag IS NULL
-            AND NOT EXISTS(SELECT FROM ops.console_totp f WHERE f.org_id=s.org_id AND f.user_id=s.user_id AND f.enabled_at IS NOT NULL)")
+            AND NOT EXISTS(SELECT FROM ops.console_totp f WHERE f.org_id=ops.console_home(s.org_id,s.user_id) AND f.user_id=s.user_id AND f.enabled_at IS NOT NULL)")
             .bind(&u.org).execute(&mut *tx).await?.rows_affected()
     } else {
         0
@@ -337,14 +348,18 @@ pub(super) async fn change(
     Json(body): Json<Change>,
 ) -> Api<Json<Value>> {
     limit(&app, &u).await?;
+    if organizations::linked(&app, &u).await? {
+        return Err(Problem(403, "home_required"));
+    }
     let session = u.session.as_deref().ok_or_else(invalid)?;
     if let Change::Begin { password } | Change::Disable { password, .. } = &body {
-        let saved: String =
-            sqlx::query_scalar("SELECT phc FROM ops.passwords WHERE org_id=$1 AND user_id=$2")
-                .bind(&u.org)
-                .bind(&u.user)
-                .fetch_one(&app.db)
-                .await?;
+        let saved: String = sqlx::query_scalar(
+            "SELECT phc FROM ops.console_credentials WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(&u.org)
+        .bind(&u.user)
+        .fetch_one(&app.db)
+        .await?;
         if password.len() > 1024 || !auth::password_ok(&app, Some(saved), password.clone()).await? {
             return Err(Problem(403, "invalid_current_password"));
         }
@@ -370,7 +385,7 @@ pub(super) async fn change(
             json!({"enabled":true})
         }
         Change::Disable { code, .. } => {
-            if policy_state(&mut tx, &u.org).await?.0 {
+            if organizations::factor_locked(&mut tx, &u).await? {
                 return Err(Problem(403, "mfa_enforced"));
             }
             consume(&mut tx, &app, &u.org, &u.user, &code, None).await?;
@@ -402,7 +417,7 @@ pub(super) async fn candidate(
     dep: &str,
     until: chrono::DateTime<Utc>,
 ) -> Api<chrono::DateTime<Utc>> {
-    sqlx::query_scalar("SELECT f.enabled_at FROM ops.console_inspectors c JOIN ops.console_totp f USING(org_id,user_id)
+    sqlx::query_scalar("SELECT f.enabled_at FROM ops.console_inspectors c JOIN ops.console_totp f ON f.org_id=ops.console_home(c.org_id,c.user_id) AND f.user_id=c.user_id
         WHERE c.org_id=$1 AND c.user_id=$2 AND c.device_id=$3 AND c.deployment_id=$4
         AND f.enabled_at IS NOT NULL AND c.valid_until>=greatest($5,clock_timestamp())
         AND ops.visible_device(c.org_id,c.user_id,c.device_id) FOR SHARE OF f")

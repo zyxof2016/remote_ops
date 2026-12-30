@@ -53,18 +53,19 @@ function loginSecurity() {
   ],[],"users");
 }
 function personalSecurity() {
-  const {enabled,required} = personalFactor;
+  const {enabled,locked} = personalFactor;
+  const required = locked || personalFactor.required;
   sheet("个人安全 · 动态码",[
     facts([["当前账号",me.org_id+" / "+me.user_id]]),
-    securitySwitch("个人登录 MFA",required ? "组织已强制开启，无法自行关闭。" :
+    securitySwitch("个人登录 MFA",!orgHome()?"请在主组织 "+orgDirectory()?.home_org+" 管理统一账号的验证器。":required ? "组织策略或平台权限要求启用 MFA，无法自行关闭。" :
       enabled ? "登录时需要密码和验证器动态码。" : "开启后，登录时需额外验证动态码。",
-      enabled,enabled ? disablePersonal : bindPersonal,required && enabled),
+      enabled,enabled ? disablePersonal : bindPersonal,!orgHome() || (required && enabled)),
     node("p","guide","进入受控巡检时，还需要一组新的本人动态码。验证器丢失时，可在登录验证页申请恢复。")
   ],[],"users");
 }
 function disablePersonal() {
   sheet("关闭个人登录 MFA",[
-    node("p","guide","关闭会解除当前组织的验证器绑定，退出本人全部登录并撤销原巡检审批。再次巡检前需重新绑定。"),
+    node("p","guide","关闭会解除统一账号的验证器绑定，退出关联组织的登录并撤销原巡检审批。再次巡检前需重新绑定。"),
     currentPassword(),otpInput()
   ],[["解除绑定并退出",async f=>{
     await api("/auth/mfa",{action:"disable",...f});

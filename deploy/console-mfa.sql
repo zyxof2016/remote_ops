@@ -37,7 +37,9 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
  IF NEW.provider_tag IS NULL
     AND current_setting('remote_ops.verified_login',true) IS DISTINCT FROM NEW.digest
-    AND (EXISTS (SELECT FROM ops.console_totp WHERE org_id=NEW.org_id AND user_id=NEW.user_id AND enabled_at IS NOT NULL)
+    AND (EXISTS (SELECT FROM ops.console_identities i JOIN ops.console_totp t
+             ON t.org_id=i.home_org AND t.user_id=i.user_id
+             WHERE i.org_id=NEW.org_id AND i.user_id=NEW.user_id AND t.enabled_at IS NOT NULL)
          OR EXISTS (SELECT FROM ops.console_login_policy WHERE org_id=NEW.org_id AND required))
  THEN RAISE EXCEPTION 'second factor required' USING ERRCODE='insufficient_privilege';
  END IF;
@@ -46,6 +48,10 @@ END $$;
 REVOKE ALL ON FUNCTION ops.check_console_login() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER require_console_factor BEFORE INSERT ON ops.web_sessions
 FOR EACH ROW EXECUTE FUNCTION ops.check_console_login();
+CREATE OR REPLACE TRIGGER expire_linked_factor AFTER UPDATE OF enabled_at ON ops.console_totp
+ FOR EACH ROW WHEN (OLD.enabled_at IS DISTINCT FROM NEW.enabled_at) EXECUTE FUNCTION ops.expire_linked_sessions();
+CREATE OR REPLACE TRIGGER expire_linked_factor_delete AFTER DELETE ON ops.console_totp
+ FOR EACH ROW EXECUTE FUNCTION ops.expire_linked_sessions();
 DO $$
 BEGIN
  IF EXISTS(SELECT FROM pg_roles WHERE rolname='ops_runtime') THEN

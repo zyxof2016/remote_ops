@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const paths = {
+  organizations:"M4 21V3h11v18M15 9h5v12M2 21h20M8 7h3M8 11h3M8 15h3",
   users: "M10 12a4 4 0 1 1 0-8 4 4 0 1 1 0 8 M3 21v-2a7 5 0 0 1 14 0v2 M20 8v6 M17 11h6",
   versions: "M3 7l9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4",
   installers: "M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10 M8 5l9 4",
@@ -67,6 +68,7 @@ const titles = {
   releases: "升级与回退",
   versions: "Agent 版本",
   installers: "安装包管理",
+  organizations: "组织管理",
   users: "用户管理",
   bindings: "角色授权",
   audit: "审计日志",
@@ -306,6 +308,7 @@ function clearSession() {
   document.querySelector("tbody").replaceChildren();
   $("loginError").textContent = "";
   $("app").inert = false;
+  $("compactOrg").textContent = "";
   $("app").hidden = true;
   $("entry").hidden = true;
   $("entryError").textContent = "";
@@ -314,6 +317,7 @@ function clearSession() {
 async function api(path, body, opts = {}) {
   const session = csrf;
   const headers = {};
+  if (session) headers["X-Console-Session"] = session;
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     if (csrf) {
@@ -602,7 +606,7 @@ function render() {
         incidents: "运维中心",
         windows: "变更中心",
         versions: "Agent 管理",
-        users: "系统管理",
+        organizations: "系统管理",
       }[key] || section;
     if (!canView(key)) continue;
     if (section) nav.append(node("div", "nav-section", section));
@@ -632,6 +636,7 @@ function render() {
     incidents: "接手告警，申请处置并核实恢复证据",
     repairs: "按设备管理审批后执行的动作，核对服务授权与迁移进度",
     tasks: "按设备跟踪实施、验收依据和回退结果",
+    organizations: "切换已授权的组织，查看当前组织的成员与登录策略",
     users: "创建账号后申请角色，审批通过并执行后用户才能登录",
     versions: "上传已签名的发布包，验签通过后可用于灰度发布",
     installers: "按平台管理首装版本，切换默认版本只影响新签发的激活码",
@@ -665,6 +670,7 @@ function render() {
   accessButtons(actions);
   adminButtons(actions);
   stageButtons(actions);
+  organizationButtons(actions);
   if (view === "desk") {
     actions.append(button("设备台账", () => change("devices"), "", "devices"));
     if (groupChoices().length) actions.append(button("登记设备", register, "primary", "plus"));
@@ -748,6 +754,7 @@ function draw() {
   const matches = (...fields) => fields.join(" ").toLowerCase().includes(query.trim().toLowerCase());
   if (["desk", "inbox", "incidents", "tasks", "probes", "routes", "repairs"].includes(view))
     columns = workflowRows(add, matches);
+  else if (view === "organizations") columns = organizationRows(add, matches);
   else if (["users", "versions", "installers"].includes(view)) columns = adminRows(add, matches);
   else if (["rules", "shifts", "releases", "audit"].includes(view)) columns = stageRows(add, matches);
   else if (view === "remote") columns = remoteRows(add, matches);

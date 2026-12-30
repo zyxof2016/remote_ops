@@ -35,7 +35,7 @@ pub(super) async fn list(
         'deployment_id',c.deployment_id,'valid_until',c.valid_until,'current',d.ended_at IS NULL,
         'bound',f.enabled_at IS NOT NULL,'eligible',c.valid_until>now() AND d.ended_at IS NULL AND ops.visible_device(c.org_id,c.user_id,c.device_id))
         FROM ops.console_inspectors c JOIN ops.deployments d USING(org_id,device_id,deployment_id)
-        LEFT JOIN ops.console_totp f ON (f.org_id,f.user_id)=(c.org_id,c.user_id)
+        LEFT JOIN ops.console_totp f ON (f.org_id,f.user_id)=(ops.console_home(c.org_id,c.user_id),c.user_id)
         WHERE c.org_id=$1 AND ops.visible_device(c.org_id,$2,c.device_id) ORDER BY c.valid_until DESC")
         .bind(&u.org).bind(&u.user).fetch_all(&mut *tx).await?;
     let backups:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('kind',k,'completed_at',completed_at,'status',
@@ -64,7 +64,7 @@ pub(super) async fn scope(
     let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ops.deployments r JOIN ops.devices d USING(org_id,device_id)
         WHERE d.org_id=$1 AND r.device_id=$2 AND r.deployment_id=$3 AND d.version=$4 AND d.state='enabled'
         AND r.ended_at IS NULL AND ops.visible_device($1,$5,$2) AND ops.visible_device($1,$6,$2)
-        AND EXISTS(SELECT FROM ops.members m JOIN ops.passwords p USING(org_id,user_id)
+        AND EXISTS(SELECT FROM ops.members m JOIN ops.console_credentials p USING(org_id,user_id)
             WHERE m.org_id=$1 AND m.user_id=$6 AND m.active))")
         .bind(&u.org).bind(dev).bind(dep).bind(target["device_version"].as_i64()).bind(&u.user).bind(user).fetch_one(&mut **tx).await?;
     if !ok {
@@ -258,7 +258,7 @@ pub(super) async fn recovery(
     )?;
     auth::password_limit(&app, org, user).await?;
     let phc:Option<String>=sqlx::query_scalar("SELECT phc FROM ops.passwords JOIN ops.members USING(org_id,user_id)
-        JOIN ops.console_totp f USING(org_id,user_id) WHERE org_id=$1 AND user_id=$2 AND active AND f.enabled_at IS NOT NULL")
+        JOIN ops.console_totp f USING(org_id,user_id) WHERE org_id=$1 AND user_id=$2 AND active AND f.enabled_at IS NOT NULL AND EXISTS (SELECT FROM ops.console_org_state WHERE org_id=$1 AND enabled)")
         .bind(org).bind(user).fetch_optional(&app.db).await?;
     if !auth::password_ok(&app, phc.clone(), b.password).await? {
         return Err(invalid());

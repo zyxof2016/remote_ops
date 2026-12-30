@@ -9,6 +9,7 @@ mod incidents;
 mod manage;
 mod mfa;
 pub(crate) mod oidc;
+mod organizations;
 mod policy;
 mod read;
 mod register;
@@ -145,8 +146,23 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
     } else {
         match auth::authorize(&app, req.method().clone(), req.headers(), &trace).await {
             Ok(user) => {
+                let admin_path = (path.starts_with("/organizations")
+                    && req.method() == Method::POST)
+                    .then(|| (user.org.clone(), user.user.clone(), path.to_owned()));
                 req.extensions_mut().insert(user);
-                next.run(req).await
+                let response = next.run(req).await;
+                if let Some((org, actor, route)) =
+                    admin_path.filter(|_| response.status().is_client_error())
+                {
+                    let result=sqlx::query("INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,action,outcome,trace_id,details)
+                        VALUES($1,gen_random_uuid()::text,$2,'organization_denied','denied',$3,$4)")
+                        .bind(org).bind(actor).bind(&trace).bind(json!({"path":route,"status":response.status().as_u16()}))
+                        .execute(&app.db).await;
+                    if result.is_err() {
+                        eprintln!("failed to audit organization denial {trace}");
+                    }
+                }
+                response
             }
             Err(problem) => problem.into_response(),
         }
@@ -276,11 +292,11 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
     );
     if provider.is_none() {
         sqlx::query(
-            "SELECT choices,required FROM ops.console_signins,ops.console_login_policy LIMIT 0",
+            "SELECT choices,required,account_id FROM ops.console_signins,ops.console_login_policy,ops.console_credentials LIMIT 0",
         )
         .execute(&db)
         .await
-        .map_err(|_| anyhow::anyhow!("apply deploy/console-login.sql and check runtime grants"))?;
+        .map_err(|_| anyhow::anyhow!("apply console-login.sql and console-organizations.sql and check runtime grants"))?;
         if totp.is_none() {
             let enforced: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM ops.console_login_policy WHERE required)",
@@ -332,6 +348,12 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
         .route("/auth/activate", post(accounts::activate))
         .route("/auth/mfa", get(mfa::status).post(mfa::change))
         .route("/auth/password", post(accounts::password))
+        .route(
+            "/organizations",
+            get(organizations::list).post(organizations::change),
+        )
+        .route("/organizations/members", post(organizations::link))
+        .route("/organizations/switch", post(organizations::switch))
         .route("/users", get(accounts::list).post(accounts::create))
         .route("/users/{user}", post(accounts::update))
         .route("/auth/session", get(auth::session))
@@ -486,6 +508,8 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
                         include_str!("inspection.js"),
                         "\n",
                         include_str!("signin.js"),
+                        "\n",
+                        include_str!("organizations.js"),
                         "\n",
                         include_str!("console.js")
                     ),

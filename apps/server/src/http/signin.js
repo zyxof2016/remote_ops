@@ -61,7 +61,7 @@ function selectLoginOrg() {
   const name = current && (current.name || current.org_id);
   $("loginHint").textContent = signInProof.user + " · " + (!current ? "请选择本次进入的组织。" :
     name + (setup ? " 要求开启 MFA。请先用本人验证器完成绑定。" :
-      verify ? "，请使用本人验证器中的动态码。" : "，确认后进入控制台。"));
+      verify ? "，请输入本人验证器的动态码。"+(current.home_org&&current.home_org!==current.org_id?"使用主组织 "+current.home_org+" 的验证器。":"") : "，确认后进入控制台。"));
   $("signInAction").textContent = setup ? "开始绑定" : verify ? "验证并登录" : "进入组织";
   if (verify) f.code.focus();
 }

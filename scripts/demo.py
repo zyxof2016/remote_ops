@@ -165,7 +165,7 @@ def contract_checker():
             parts[2:4] = ["{target}", "{version}"]
         elif len(parts) == 5 and parts[1] == "agent-uploads":
             parts[2], parts[4] = "{id}", "{part}"
-        elif len(parts) >= 3 and parts[1] not in ("auth", "enrollment"):
+        elif len(parts) >= 3 and parts[1] not in ("auth", "enrollment", "organizations"):
             parts[2] = {"devices": "{device_id}", "agent-downloads": "{target}"}.get(parts[1], "{id}")
         route, method = "/".join(parts), req.get_method().lower()
         operation = spec["paths"][route][method]
@@ -270,6 +270,13 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
         passwords["mfa_qa"] = secrets.token_urlsafe(20)
     for user, password in passwords.items():
         run(SERVER, "passwd", input=password, env=dict(env, OPS_USER_ID=user))
+    if preview and os.getenv("OPS_TEST_MFA") == "organizations":
+        # Disposable lab: a separate admin with the same name, different credentials.
+        run(SERVER, "passwd", input=secrets.token_urlsafe(20), env=dict(env, OPS_ORG_ID="org_02"))
+        run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", root, "-U", "ops", "-d", "postgres",
+            "-c", """INSERT INTO ops.console_platform_admins(account_id,valid_until)
+            SELECT account_id,now()+interval '1 hour' FROM ops.console_accounts
+            WHERE home_org='org_01' AND user_id='admin';""")
     if preview and os.getenv("OPS_TEST_MFA") == "signin":
         # Same username, two matching memberships, one unrelated account and one without grants.
         for org in ("org_02", "other", "no_grants"):

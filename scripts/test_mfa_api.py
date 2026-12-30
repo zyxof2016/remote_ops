@@ -25,7 +25,10 @@ def exercise(manager):
     first = manager.login("mfa_qa")
     other = manager.login("mfa_qa")
     password = manager.passwords["mfa_qa"]
-    assert api("/auth/mfa", who=first) == {"available": True, "enabled": False, "devices": [], "required": False, "policy_version": 0}
+    assert api("/auth/mfa", who=first) == {"available": True, "enabled": False, "locked": False, "devices": [], "required": False, "policy_version": 0}
+    directory = api("/organizations", who=first)
+    assert directory["home_org"] == "org_01" and directory["platform_until"] is None
+    assert [o["org_id"] for o in directory["items"]] == ["org_01"]
     create = {"action": "begin", "password": password}
     api("/auth/mfa", create, who=first, csrf=False, status=403)
     api("/auth/mfa", dict(create, password="wrong"), who=first, status=403)
@@ -62,6 +65,7 @@ def exercise(manager):
     # independent decision. Only then may the factor change.
     admin = manager.login("admin")
     reviewer = manager.login("review")
+    api("/organizations", {"action":"disable", "org_id":"org_02", "reason":"denial", "revision":1, "code":"000000"}, who=reviewer, status=403)
     api("/inspection-access", who=first, status=403)
     assert all(x["status"]=="missing" for x in api("/inspection-access",who=admin)["backups"])
     claim = dict(auth, proof=secrets.token_hex(32))

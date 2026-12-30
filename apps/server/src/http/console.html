@@ -259,6 +259,14 @@
         background: #195053;
         color: #88f3d5;
       }
+      #orgMenu, #compactOrg {color:#9fe4d9;background:transparent;border:1px solid #ffffff36;
+        font-size:13px;min-height:34px;max-width:100%;padding:5px 10px}
+      #orgMenu {margin-top:9px;width:100%}
+      #compactOrg {display:none}
+      #orgMenu:hover, #compactOrg:hover {background:#20425b;color:white}
+      @media(max-width:990px) {
+        #compactOrg {display:block;position:absolute;top:12px;right:15px;max-width:44%;overflow:hidden;text-overflow:ellipsis}
+      }
       aside footer {
         margin-top: auto;
         border-top: 1px solid #ffffff22;
@@ -1043,7 +1051,10 @@
       <aside>
         <div class="logo"></div>
         <nav aria-label="管理功能"></nav>
-        <footer><small>当前组织</small><strong id="org"></strong></footer>
+        <button id="compactOrg" type="button" aria-label="切换组织" hidden></button>
+        <footer><small>当前组织</small><strong id="org"></strong>
+          <button id="orgMenu" type="button" hidden>切换组织 ▾</button>
+        </footer>
       </aside>
       <header>
         <span class="muted">管理控制台　/</span><strong id="trail"></strong>

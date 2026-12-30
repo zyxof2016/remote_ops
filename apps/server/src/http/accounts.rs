@@ -20,11 +20,11 @@ async fn initialized(tx: &mut Tx, org: &str) -> Api<bool> {
 pub(super) async fn list(State(a): State<App>, Extension(u): Extension<User>) -> Api<Json<Value>> {
     let mut tx = admin(&a, &u).await?;
     let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('user_id',m.user_id,'display_name',display_name,
-        'revision',revision,'active',active,'activated',p.user_id IS NOT NULL,'invited_until',i.expires_at,
+        'revision',revision,'active',active,'activated',p.user_id IS NOT NULL,'linked',coalesce(p.home_org<>m.org_id,false),'invited_until',i.expires_at,
         'roles',ARRAY(SELECT DISTINCT role FROM ops.current_bindings b WHERE b.org_id=m.org_id AND b.user_id=m.user_id ORDER BY role),
         'approver_until',(SELECT max(valid_until) FROM ops.current_bindings b WHERE b.org_id=m.org_id AND b.user_id=m.user_id AND role='approver' AND scope='org'),
         'sessions',(SELECT count(*) FROM ops.web_sessions s WHERE s.org_id=m.org_id AND s.user_id=m.user_id AND idle_until>now() AND expires_at>now()))
-        FROM ops.members m LEFT JOIN ops.passwords p USING(org_id,user_id) LEFT JOIN ops.user_invitations i USING(org_id,user_id)
+        FROM ops.members m LEFT JOIN ops.console_credentials p USING(org_id,user_id) LEFT JOIN ops.user_invitations i USING(org_id,user_id)
         WHERE m.org_id=$1 ORDER BY m.user_id").bind(&u.org).fetch_all(&mut *tx).await?;
     let initialized = initialized(&mut tx, &u.org).await?;
     tx.commit().await?;
@@ -179,6 +179,9 @@ pub(super) async fn update(
                 .await?;
         }
         "invite" if active && a.provider.is_none() => {
+            if organizations::shared(&mut tx, &u.org, &user).await? {
+                return Err(Problem(403, "shared_account"));
+            }
             let sensitive:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM ops.role_bindings b JOIN ops.passwords p USING(org_id,user_id)
                 WHERE b.org_id=$1 AND b.user_id=$2 AND b.revoked_at IS NULL AND b.valid_until>now() AND b.role IN ('security_admin','approver'))")
                 .bind(&u.org).bind(&user).fetch_one(&mut *tx).await?;
@@ -311,6 +314,9 @@ pub(super) async fn password(
     Json(b): Json<Password>,
 ) -> Api<Json<Value>> {
     check(a.provider.is_none() && u.session.is_some() && b.current.len() <= 1024)?;
+    if organizations::linked(&a, &u).await? {
+        return Err(Problem(403, "home_required"));
+    }
     let old: String =
         sqlx::query_scalar("SELECT phc FROM ops.passwords WHERE org_id=$1 AND user_id=$2")
             .bind(&u.org)

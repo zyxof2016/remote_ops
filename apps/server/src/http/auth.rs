@@ -120,6 +120,7 @@ pub(super) async fn password_limit(app: &App, org: &str, user: &str) -> Api<Stri
 // Share the code budget between legacy and staged login. Failed attempts are
 // committed alongside the denial. A new proof cannot reset this counter.
 pub(super) async fn check_login_code_limit(tx: &mut manage::Tx, org: &str, user: &str) -> Api<()> {
+    let org = organizations::home(tx, org, user).await?;
     let attempts:i32=sqlx::query_scalar("INSERT INTO ops.login_limits AS l VALUES($1,1,clock_timestamp()+interval '1 minute')
             ON CONFLICT(subject) DO UPDATE SET attempts=CASE WHEN l.reset_at<=clock_timestamp() THEN 1 ELSE l.attempts+1 END,
             reset_at=CASE WHEN l.reset_at<=clock_timestamp() THEN clock_timestamp()+interval '1 minute' ELSE l.reset_at END RETURNING attempts")
@@ -145,7 +146,7 @@ pub(super) async fn login(
     }
     password_limit(&app, &c.org_id, &c.user_id).await?;
     let phc: Option<String> = sqlx::query_scalar(
-        "SELECT phc FROM ops.passwords JOIN ops.members USING(org_id,user_id)
+        "SELECT phc FROM ops.console_credentials JOIN ops.members USING(org_id,user_id)
         WHERE org_id=$1 AND user_id=$2 AND active AND EXISTS
         (SELECT FROM ops.current_bindings WHERE org_id=$1 AND user_id=$2)",
     )
@@ -183,8 +184,11 @@ pub(super) async fn login(
         &c.org_id,
         &c.user_id,
         &trace,
-        &phc.ok_or(Problem(401, "invalid_login"))?,
-        bound,
+        Proof {
+            phc: &phc.ok_or(Problem(401, "invalid_login"))?,
+            verified: bound,
+            previous: None,
+        },
     )
     .await
 }
@@ -216,17 +220,36 @@ pub(super) async fn login_audit(
     Ok(())
 }
 
+pub(super) struct Proof<'a> {
+    pub phc: &'a str,
+    pub verified: bool,
+    pub previous: Option<&'a str>,
+}
 pub(super) async fn issue(
     mut tx: manage::Tx,
     app: &App,
     org: &str,
     user: &str,
     trace: &str,
-    phc: &str,
-    verified: bool,
+    proof: Proof<'_>,
 ) -> Api<Response> {
+    // Rotate the cookie in the same transaction without extending the login lifetime.
+    let expires: Option<chrono::DateTime<chrono::Utc>> = if let Some(old) = proof.previous {
+        Some(
+            sqlx::query_scalar(
+                "DELETE FROM ops.web_sessions WHERE digest=$1 AND idle_until>clock_timestamp()
+          AND expires_at>clock_timestamp() RETURNING expires_at",
+            )
+            .bind(old)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Problem(401, "login_required"))?,
+        )
+    } else {
+        None
+    };
     let token = format!("{}{}", id(), id());
-    if verified {
+    if proof.verified {
         sqlx::query("SELECT set_config('remote_ops.verified_login',$1,true)")
             .bind(digest(&token))
             .execute(&mut *tx)
@@ -238,25 +261,27 @@ pub(super) async fn issue(
         .await?;
     let ok = sqlx::query(
         "INSERT INTO ops.web_sessions(digest,org_id,user_id,expires_at,idle_until)
-       SELECT $3,p.org_id,p.user_id,now()+interval '8 hours',now()+interval '30 minutes'
-       FROM ops.passwords p JOIN ops.members m USING(org_id,user_id)
-       WHERE p.org_id=$1 AND p.user_id=$2 AND p.phc=$4 AND m.active AND EXISTS
-       (SELECT 1 FROM ops.current_bindings b WHERE b.org_id=p.org_id AND b.user_id=p.user_id)
+       SELECT $3,c.org_id,c.user_id,coalesce($5,now()+interval '8 hours'),least($5,now()+interval '30 minutes')
+       FROM ops.console_credentials c JOIN ops.members m USING(org_id,user_id)
+       JOIN ops.passwords p ON p.org_id=c.home_org AND p.user_id=c.user_id
+       WHERE c.org_id=$1 AND c.user_id=$2 AND p.phc=$4 AND m.active AND EXISTS
+       (SELECT 1 FROM ops.current_bindings b WHERE b.org_id=c.org_id AND b.user_id=c.user_id)
        FOR SHARE OF p,m",
     )
     .bind(org)
     .bind(user)
     .bind(digest(&token))
-    .bind(phc)
+    .bind(proof.phc).bind(expires)
     .execute(&mut *tx)
     .await?;
     if ok.rows_affected() != 1 {
         return Err(Problem(401, "invalid_login"));
     }
+    let home = organizations::home(&mut tx, org, user).await?;
     sqlx::query("DELETE FROM ops.login_limits WHERE subject IN ($1,$2,$3)")
         .bind(digest(&format!(":{user}")))
         .bind(digest(&format!("{org}:{user}")))
-        .bind(digest(&format!("signin-otp:{org}:{user}")))
+        .bind(digest(&format!("signin-otp:{home}:{user}")))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -291,7 +316,7 @@ pub(super) async fn authorize(app: &App, method: Method, h: &HeaderMap, trace: &
         .fetch_one(&app.db)
         .await?;
         let bound=app.totp.is_some() && sqlx::query_scalar::<_,bool>(
-            "SELECT EXISTS(SELECT FROM ops.console_totp WHERE org_id=$1 AND user_id=$2 AND enabled_at IS NOT NULL)"
+            "SELECT EXISTS(SELECT FROM ops.console_totp WHERE org_id=ops.console_home($1,$2) AND user_id=$2 AND enabled_at IS NOT NULL)"
         ).bind(&l.org_id).bind(&l.user_id).fetch_one(&app.db).await?;
         if required || bound {
             return Err(Problem(403, "mfa_required"));
@@ -307,10 +332,15 @@ pub(super) async fn authorize(app: &App, method: Method, h: &HeaderMap, trace: &
          .bind(&key).bind(app.provider.as_ref().map(|p|&p.tag)).fetch_optional(&app.db).await?.ok_or(Problem(401,"login_required"))?;
         (org, user, csrf(token), Some(key))
     };
+    if h.get("x-console-session")
+        .is_some_and(|value| !matches_secret(value.to_str().unwrap_or_default(), &secret))
+    {
+        return Err(Problem(401, "session_changed"));
+    }
     let info:Option<(Vec<String>,i64,Value)>=sqlx::query_as("SELECT array_agg(DISTINCT r.role ORDER BY r.role),o.policy_version::bigint,
         jsonb_agg(jsonb_strip_nulls(jsonb_build_object('role',r.role,'scope',r.scope,'group_id',r.group_id,'device_id',r.device_id)) ORDER BY binding_id)
-        FROM ops.current_bindings r JOIN ops.organizations o USING(org_id)
-        WHERE r.org_id=$1 AND r.user_id=$2 GROUP BY o.policy_version")
+        FROM ops.current_bindings r JOIN ops.organizations o USING(org_id) JOIN ops.console_org_state os USING(org_id)
+        WHERE os.enabled AND r.org_id=$1 AND r.user_id=$2 GROUP BY o.policy_version")
         .bind(&org).bind(&user).fetch_optional(&app.db).await?;
     let (roles, policy, grants) = info.ok_or(Problem(403, "forbidden"))?;
     if bearer && (roles != ["viewer"] || method != Method::GET) {

@@ -236,6 +236,7 @@ function userDetails(p) {
     facts([
       ["用户名", p.user_id],
       ["姓名", p.display_name || "—"],
+      ["账号来源",p.linked?"已关联统一账号":"本组织"],
       ["角色", p.roles.map((r) => roles[r]).join("、") || "未授权"],
       ["在线会话", p.sessions],
       ["邀请到期", time(p.invited_until)],
@@ -245,7 +246,7 @@ function userDetails(p) {
       action("rename"),
       !self && action(p.active ? "disable" : "enable"),
       !self && p.active && action("logout"),
-      !self && p.active && !privileged && !stage.accounts.enterprise && action("invite"),
+      !self && p.active && !privileged && !p.linked && !stage.accounts.enterprise && action("invite"),
     ),
     privileged &&
       !stage.accounts.enterprise &&
@@ -335,7 +336,7 @@ function adminRows(add, matches) {
             : "待授权";
       if (!matches(p.user_id, p.display_name, assigned, state)) continue;
       add(
-        pair(p.display_name || p.user_id, p.display_name ? p.user_id : ""),
+        pair(p.display_name || p.user_id, [p.display_name?p.user_id:"",p.linked?"统一账号":""].filter(Boolean).join(" · ")),
         badge(state === "正常" ? "active" : p.active ? "pending" : "disabled", state),
         assigned || "—",
         String(p.sessions),

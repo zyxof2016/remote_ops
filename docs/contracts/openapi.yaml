@@ -95,6 +95,156 @@ paths:
                 additionalProperties: false
         default:
           $ref: '#/components/responses/ConsoleError'
+  /organizations:
+    get:
+      operationId: organizations
+      summary: 当前账号可进入的组织，主组织的平台管理员还可查看组织目录
+      responses:
+        '200':
+          description: 统一账号编号、主组织和授权范围
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [account_id, home_org, platform_until, items]
+                properties:
+                  account_id: {type: string}
+                  home_org: {$ref: '#/components/schemas/Id'}
+                  platform_until: {type: [string, 'null'], format: date-time}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [org_id, name, enabled, revision, required, member]
+                      properties:
+                        org_id: {$ref: '#/components/schemas/Id'}
+                        name: {type: string}
+                        enabled: {type: boolean}
+                        revision: {type: integer}
+                        required: {type: boolean}
+                        member: {type: boolean}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+    post:
+      operationId: manageOrganization
+      summary: 平台管理员以动态码创建组织或按修订号变更组织
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, org_id, reason, code]
+              properties:
+                action: {enum: [create, rename, disable, enable]}
+                org_id: {$ref: '#/components/schemas/Id'}
+                name: {type: string, maxLength: 80}
+                account_id: {type: string}
+                user_id: {$ref: '#/components/schemas/Id'}
+                revision: {type: integer}
+                reason: {type: string}
+                code: {type: string, writeOnly: true}
+      responses:
+        '200':
+          description: 操作已完成
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [org_id]
+                properties:
+                  org_id: {$ref: '#/components/schemas/Id'}
+                  replayed: {type: boolean}
+                  ended_sessions: {type: integer}
+        '400': {$ref: '#/components/responses/E400'}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '404': {$ref: '#/components/responses/E404'}
+        '409': {$ref: '#/components/responses/E409'}
+        '412': {$ref: '#/components/responses/E412'}
+        '422': {$ref: '#/components/responses/E422'}
+        '429': {$ref: '#/components/responses/E429'}
+        '503': {$ref: '#/components/responses/E503'}
+  /organizations/members:
+    post:
+      operationId: linkAccount
+      summary: 按账号编号和用户名关联已有成员，复用首位审批人初始化规则
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [account_id, user_id, reason, first_approver, code]
+              properties:
+                account_id: {type: string}
+                user_id: {$ref: '#/components/schemas/Id'}
+                reason: {type: string}
+                first_approver: {type: boolean}
+                code: {type: string, writeOnly: true}
+      responses:
+        '200':
+          description: 操作已完成
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id]
+                properties:
+                  user_id: {$ref: '#/components/schemas/Id'}
+                  replayed: {type: boolean}
+        '400': {$ref: '#/components/responses/E400'}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '404': {$ref: '#/components/responses/E404'}
+        '409': {$ref: '#/components/responses/E409'}
+        '412': {$ref: '#/components/responses/E412'}
+        '422': {$ref: '#/components/responses/E422'}
+        '429': {$ref: '#/components/responses/E429'}
+        '503': {$ref: '#/components/responses/E503'}
+  /organizations/switch:
+    post:
+      operationId: switchOrganization
+      summary: 在同一账号内切换组织，轮换会话并保持原到期时间
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [org_id]
+              properties:
+                org_id: {$ref: '#/components/schemas/Id'}
+                code: {type: string, writeOnly: true}
+                password: {type: string, writeOnly: true}
+      responses:
+        '200':
+          description: 操作已完成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionCsrf'
+        '400': {$ref: '#/components/responses/E400'}
+        '401': {$ref: '#/components/responses/E401'}
+        '403': {$ref: '#/components/responses/E403'}
+        '404': {$ref: '#/components/responses/E404'}
+        '409': {$ref: '#/components/responses/E409'}
+        '412': {$ref: '#/components/responses/E412'}
+        '422': {$ref: '#/components/responses/E422'}
+        '429': {$ref: '#/components/responses/E429'}
+        '503': {$ref: '#/components/responses/E503'}
   /users:
     get:
       operationId: listUsers
@@ -137,6 +287,8 @@ paths:
                         active:
                           type: boolean
                         activated:
+                          type: boolean
+                        linked:
                           type: boolean
                         revision:
                           type: integer
@@ -693,6 +845,7 @@ paths:
                 properties:
                   available: {type: boolean}
                   enabled: {type: boolean}
+                  locked: {type: boolean, description: 组织策略或平台授权要求保留个人 MFA}
                   required: {type: boolean, description: 当前组织强制登录 MFA}
                   policy_version: {type: integer, minimum: 0}
                   devices:
@@ -5457,6 +5610,7 @@ components:
             properties:
               org_id: {$ref: '#/components/schemas/Id'}
               name: {type: string}
+              home_org: {$ref: '#/components/schemas/Id'}
               mfa: {enum: [none, verify, enroll]}
     LoginChoice:
       type: object

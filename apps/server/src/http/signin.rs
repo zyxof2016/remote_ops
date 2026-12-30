@@ -44,9 +44,9 @@ struct Choice {
 // issuing a session. Policy changes, rebinding and password resets invalidate
 // proofs, including when two instances serve different steps.
 async fn choice(tx: &mut Tx, app: &App, user: &str, org: String) -> Api<Choice> {
-    let (name, phc, revision): (String, String, i64) = sqlx::query_as(
-        "SELECT o.name,p.phc,m.revision::bigint FROM ops.passwords p
-        JOIN ops.members m USING(org_id,user_id) JOIN ops.organizations o USING(org_id)
+    let (name, phc, revision,state): (String, String, i64,i64) = sqlx::query_as(
+        "SELECT o.name,p.phc,m.revision::bigint,s.revision FROM ops.console_credentials p
+        JOIN ops.members m USING(org_id,user_id) JOIN ops.organizations o USING(org_id) JOIN ops.console_org_state s USING(org_id)
         WHERE p.org_id=$1 AND p.user_id=$2 AND m.active AND EXISTS
         (SELECT FROM ops.current_bindings b WHERE b.org_id=p.org_id AND b.user_id=p.user_id)",
     )
@@ -57,7 +57,7 @@ async fn choice(tx: &mut Tx, app: &App, user: &str, org: String) -> Api<Choice> 
     .ok_or_else(expired)?;
     let (required, version) = mfa::policy_state(tx, &org).await?;
     let bound: Option<chrono::DateTime<chrono::Utc>> = if app.totp.is_some() {
-        sqlx::query_scalar("SELECT enabled_at FROM ops.console_totp WHERE org_id=$1 AND user_id=$2 AND enabled_at IS NOT NULL")
+        sqlx::query_scalar("SELECT enabled_at FROM ops.console_totp WHERE org_id=ops.console_home($1,$2) AND user_id=$2 AND enabled_at IS NOT NULL")
             .bind(&org).bind(user).fetch_optional(&mut **tx).await?
     } else {
         None
@@ -70,7 +70,7 @@ async fn choice(tx: &mut Tx, app: &App, user: &str, org: String) -> Api<Choice> 
         "none"
     };
     let tag = digest(&format!(
-        "{org}:{user}:{phc}:{revision}:{version}:{bound:?}"
+        "{org}:{user}:{phc}:{revision}:{state}:{version}:{bound:?}"
     ));
     Ok(Choice {
         org,
@@ -92,7 +92,7 @@ pub(super) async fn start(
         return Err(Problem(401, "invalid_login"));
     }
     auth::password_limit(&app, "", &c.user_id).await?;
-    let rows:Vec<(String,String)>=sqlx::query_as("SELECT p.org_id::text,p.phc FROM ops.passwords p JOIN ops.members m USING(org_id,user_id)
+    let rows:Vec<(String,String,String)>=sqlx::query_as("SELECT p.org_id::text,p.phc,p.home_org::text FROM ops.console_credentials p JOIN ops.members m USING(org_id,user_id)
         WHERE p.user_id=$1 AND m.active AND EXISTS (SELECT FROM ops.current_bindings b WHERE b.org_id=p.org_id AND b.user_id=p.user_id) ORDER BY p.org_id")
         .bind(&c.user_id).fetch_all(&app.db).await?;
     if rows.is_empty() {
@@ -101,14 +101,23 @@ pub(super) async fn start(
     }
     // Do not fan out Argon2 jobs or assume that equal usernames are one identity.
     let mut matched = vec![];
-    for (org, phc) in &rows {
-        if auth::password_ok(&app, Some(phc.clone()), c.password.clone()).await? {
-            matched.push((org, phc));
+    let mut checked = std::collections::HashMap::new();
+    for (org, phc, root) in &rows {
+        let valid = match checked.get(root) {
+            Some(&ok) => ok,
+            None => {
+                let ok = auth::password_ok(&app, Some(phc.clone()), c.password.clone()).await?;
+                checked.insert(root, ok);
+                ok
+            }
+        };
+        if valid {
+            matched.push((org, phc, root));
         }
     }
     let mut tx = app.db.begin().await?;
     if matched.is_empty() {
-        for (org, _) in rows {
+        for (org, _, _) in rows {
             auth::login_audit(&mut tx, &org, &c.user_id, &trace, false).await?;
         }
         tx.commit().await?;
@@ -116,13 +125,13 @@ pub(super) async fn start(
     }
     let mut organizations = vec![];
     let mut tags = json!({});
-    for (org, phc) in matched {
+    for (org, phc, root) in matched {
         let item = choice(&mut tx, &app, &c.user_id, org.clone()).await?;
         if &item.phc != phc {
             return Err(expired());
         }
         tags[org] = json!(item.tag);
-        organizations.push(json!({"org_id":org,"name":item.name,"mfa":item.mode}));
+        organizations.push(json!({"org_id":org,"name":item.name,"mfa":item.mode,"home_org":root}));
     }
     let proof = format!("{}{}", id(), id());
     sqlx::query("DELETE FROM ops.console_signins WHERE expires_at<=now()")
@@ -188,7 +197,7 @@ pub(super) async fn complete(
             return Err(e);
         }
         if pending.is_some() {
-            sqlx::query("DELETE FROM ops.web_sessions WHERE org_id=$1 AND user_id=$2")
+            sqlx::query("DELETE FROM ops.web_sessions WHERE ops.console_home(org_id,user_id)=ops.console_home($1,$2) AND user_id=$2")
                 .bind(&item.org)
                 .bind(&user)
                 .execute(&mut *tx)
@@ -213,8 +222,11 @@ pub(super) async fn complete(
         &item.org,
         &user,
         &trace,
-        &item.phc,
-        item.mode != "none",
+        auth::Proof {
+            phc: &item.phc,
+            verified: item.mode != "none",
+            previous: None,
+        },
     )
     .await
 }
