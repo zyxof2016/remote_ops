@@ -173,9 +173,12 @@ async function fetchReports(more){
   }catch(e){if(seq===searchSequence)reportFailed=true;}
   finally{if(seq===searchSequence&&session===csrf&&view==="reports"){reportBusy=false;draw();}}
 }
+async function readFinding(id){
+  return (await api("/patrols?issue="+encodeURIComponent(id))).issues.find(x=>x.id===id);
+}
 async function openIssue(id){
   const s=csrf;
-  const i=(await api("/patrols?issue="+encodeURIComponent(id))).issues.find(x=>x.id===id);
+  const i=await readFinding(id);
   if(s!==csrf||!me)return;
   if(!i)throw Error("该工单目前不可见。");
   return findingSheet(i);

@@ -339,8 +339,13 @@ function reportChecks(x){
 async function patrolReport(id,issue=null,previous=null){
   clearTimeout(reportPoll);
   const session=csrf,token=++patrolSequence;
+  const current=()=>me&&session===csrf&&token===patrolSequence&&(!previous||($("sheet").open&&previous===$("sheetBody")));
   const r=await api("/patrols/"+id);
-  if(!me||session!==csrf||token!==patrolSequence||(previous&&(! $("sheet").open||previous!==$("sheetBody"))))return;
+  if(!current())return;
+  // The worker commits the verification and report together, after the form refresh.
+  // Fetch the ticket only after the report is finished, so the action uses its new version.
+  const finding=issue&&r.finished?await readFinding(issue):null;
+  if(!current())return;
   const done=r.items.filter(i=>i.checked).length;
   const meter=node("progress","patrolMeter");meter.max=r.items.length;meter.value=done;
   const summary=Object.keys(patrolNames).map(k=>[k,r.items.filter(x=>x.status===k).length]).filter(([,n])=>n).map(([k,n])=>patrolNames[k]+" "+n).join("　");
@@ -353,7 +358,6 @@ async function patrolReport(id,issue=null,previous=null){
     return ()=>patrolReport(next.id);
   }]]));
   const follow=()=>followReport(id,issue);
-  const finding=issue&&patrolData().issues.find(x=>x.id===issue);
   const canClose=finding&&!finding.closed&&canFinish(finding,device(finding.device_id))&&finding.verified_run===id;
   const rank={abnormal:0,warning:1,failed:2,unknown:3,queued:4,normal:5};
   r.items.sort((a,b)=>rank[a.status]-rank[b.status]);

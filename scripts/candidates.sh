@@ -16,7 +16,10 @@ for arch in linux_x86_64 linux_arm64 windows_x86_64; do
 done
 mkdir -m 700 "$output/server"
 install -m 755 target/release/ops-server "$output/server/ops-server"
+python3 -B scripts/console_bundle.py "$output/server/ops-server" "$output/server/console.js"
+chmod 644 "$output/server/console.js"
 mkdir -p "$output/server/deploy/ha"
+install -m 644 deploy/console-script.conf "$output/server/deploy/"
 mkdir "$output/server/lifecycle"
 install -m 644 deploy/lifecycle/{update.conf.example,device.conf,device.acl,bridge.acl,remote-ops-*.service,remote-ops-*.timer,remote-ops-*.path,apply_host.py,legacy_connection.sh} "$output/server/lifecycle/"
 mkdir "$output/server/enrollment"

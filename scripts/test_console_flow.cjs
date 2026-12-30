@@ -68,7 +68,7 @@ async function run() {
     const title = (p, text) => p.locator("#caption").filter({ hasText: text }).waitFor();
     const close = (p) => p.locator("#close").click();
     if (process.env.OPS_TEST_MFA === "patrol") {
-      await require(process.env.OPS_TEST_DUTY?"./test_duty.cjs":"./test_patrol.cjs")({browser,errors,login,url,button,click,item,title,close,accounts});
+      await require(process.env.OPS_TEST_DUTY==="closure"?"./test_duty_closure.cjs":process.env.OPS_TEST_DUTY?"./test_duty.cjs":"./test_patrol.cjs")({browser,errors,login,url,button,click,item,title,close,accounts});
       assert.deepEqual(errors, []);
       return;
     }
