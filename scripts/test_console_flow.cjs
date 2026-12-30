@@ -68,6 +68,11 @@ async function run() {
     const item = (p, key) => p.locator('#fields [name="' + key + '"]');
     const title = (p, text) => p.locator("#caption").filter({ hasText: text }).waitFor();
     const close = (p) => p.locator("#close").click();
+    if (process.env.OPS_TEST_MFA === "guide") {
+      await require("./test_inspection.cjs")({login,url,button,click,item,title,close,accounts});
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.env.OPS_TEST_MFA) {
       await require("./test_mfa.cjs")({login,url,button,click,item,title,close,accounts});
       assert.deepEqual(errors, []);

@@ -446,6 +446,8 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
                         "\n",
                         include_str!("access.js"),
                         "\n",
+                        include_str!("inspection.js"),
+                        "\n",
                         include_str!("console.js")
                     ),
                 )

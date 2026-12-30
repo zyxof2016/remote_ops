@@ -7,7 +7,7 @@ Object.assign(messages, {
   remote_busy: "已有未过期的会话或停服申请。请返回设备查看进度。",
   stop_unconfirmed: "尚无本次授权后新触发的服务告警，或已经确认过。请刷新后核对。",
 });
-const remoteAccess = (d) => d && (!!nomination(d) || historyAllowed(d) || can("operator", d) || can("auditor", d) || orgRole("approver"));
+const remoteAccess = (d) => d && (!!accessData || !!nomination(d) || historyAllowed(d) || can("operator", d) || can("auditor", d) || orgRole("approver"));
 const remoteScope = (a) =>
   a.parameters.purpose === "workbench" ? planLabel(a.parameters) :
   a.parameters.purpose === "field_stop"
@@ -56,6 +56,7 @@ function remoteRows(add, matches) {
       pair(Object.keys(r?.native || {}).length + " 个本机服务", availablePlans(r).length + " 项可用方案"),
       pair(current ? approvalState(current) : "无进行中会话", sessions.length + " 条申请记录"),
       row(
+        guideLink(d),
         remoteReady(d) && !current && button("新建计划", () => requestPlan(d)),
         button("运维详情", () => remoteDesk(d)),
         !inspectOnly(d) && button("服务启停", () => remoteServices(d)),
@@ -83,8 +84,7 @@ function remoteDesk(d) {
       "guide",
       "新建计划可预约维护、限定诊断范围和交付文档。快捷诊断会话从提交起 15 分钟内有效。服务恢复仍需独立审批。",
     ),
-    inspectionReady(d) && !current && row(button(personalFactor.enabled?"申请受控巡检":"绑定巡检动态码",()=>requestInspection(d),"primary")),
-    remoteReady(d) && !current && row(button("申请巡检",()=>requestPlan(d,true),"primary"),button("新建计划",()=>requestPlan(d))),
+    row(guideLink(d), remoteReady(d) && !current && button("新建计划", () => requestPlan(d))),
     !inspectOnly(d) && operationEntries(d,current),
     node("strong", "sectionLabel", "审批授权与会话记录"),
   ];
@@ -156,7 +156,7 @@ function endRemote(a) {
         "结束授权",
         [
           pair(a.ticket, remoteScope(a)),
-          node("p", "guide", a.parameters.host_access ? "停止新连接和续租。网关必须在当前租约到期前断开，请在在线会话核对断开与归档回执。" : a.parameters.host ? "仅结束平台授权。请在独立网关撤销访问并核对会话结束记录。" : isolatedPlan(a.parameters) ? "停止终端交互并销毁本次隔离环境。归档后可在审计回放中查看录像。" : "立即停止新增诊断和现场确认，已有报告仍可查询。关联工单需单独跟进。"),
+          node("p", "guide", guidedInspection(a) ? "仅结束本次授权并保留巡检资格。结束后可回放审批与巡检快照。" : a.parameters.host_access ? "停止新连接和续租。网关必须在当前租约到期前断开，请在在线会话核对断开与归档回执。" : a.parameters.host ? "仅结束平台授权。请在独立网关撤销访问并核对会话结束记录。" : isolatedPlan(a.parameters) ? "停止终端交互并销毁本次隔离环境。归档后可在审计回放中查看录像。" : "立即停止新增诊断和现场确认，已有报告仍可查询。关联工单需单独跟进。"),
           reason(),
           sheetActions(button("返回会话", () => openRemote(a))),
         ],
@@ -165,6 +165,11 @@ function endRemote(a) {
             "确认结束",
             async (f, key) => {
               const ended = await api("/approvals/" + a.approval_id + "/revoke", f, { key });
+              if (guidedInspection(a) && station?.id === a.approval_id) {
+                const s = station;
+                s.joined = false;
+                return () => stationSync(s);
+              }
               if (station?.id === a.approval_id) {
                 station.joined = false;
                 await stationSync(station);

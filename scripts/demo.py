@@ -261,6 +261,9 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
         for user, role in [("admin", "release_manager"), ("admin", "auditor"), ("backup", "operator"), ("lead", "operator")]:
             run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID=user, OPS_ROLE=role))
         run(SERVER, "route", env=dict(env, OPS_USER_ID="observer"))
+    if preview and os.getenv("OPS_TEST_MFA") == "guide":
+        # Include both roles to exercise the competing maintenance entry point.
+        run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID="admin", OPS_ROLE="operator"))
     passwords = {user:secrets.token_urlsafe(20) for user in ["admin","review","duty","observer"]}
     if os.getenv("OPS_TEST_MFA") and not preview:
         run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID="mfa_qa", OPS_ROLE="viewer"))

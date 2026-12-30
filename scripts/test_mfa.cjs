@@ -143,7 +143,7 @@ module.exports=async ({login,url,button,click,item,title,close,accounts})=>{
   assert.equal((await call(p,"/inspection-access")).status,403);
   const openScope=async()=>{
     await admin.goto(url+"#remote");
-    await click(admin,"巡检资格","#actions");
+    await click(admin,"管理巡检资格","#actions");
     await title(admin,"巡检资格管理");
   };
   await openScope();
@@ -212,3 +212,4 @@ module.exports=async ({login,url,button,click,item,title,close,accounts})=>{
   await p.locator("#app").waitFor();
   console.log("PASS owner replacement with two independent reviews and sign-in with new factor");
 };
+module.exports.authenticator = authenticator;

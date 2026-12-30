@@ -842,7 +842,7 @@ function review(a) {
   if(a.action==="mfa_recovery")info.push(["申请账号",p.user_id],["审批方式","两位独立审批人核验本人"],...(a.first_review?[["初审人",a.first_review.reviewer],["初审意见",a.first_review.reason]]:[]));
   stageReview(a, info);
   // Put impact, target and requester before the audit identifiers on small screens.
-  const priority = ["设备", "设备组", "目标组", "授权用户", "角色", "范围", "规则", "自动执行",
+  const priority = ["设备", "设备组", "目标组", "授权用户", "资格截止", "角色", "范围", "规则", "自动执行",
     "计划从","操作时长","核验探针","异常预案","维护文档","处置方案", "现场处置方案", "签名包", "执行方式", "执行限制", "申请人", "原因", "执行期限"];
   const summary = priority.flatMap(label => info.filter(([key]) => key === label));
   const details = info.filter(([key]) => key !== "状态" && !priority.includes(key));
@@ -865,8 +865,11 @@ function review(a) {
         }),
         d && button("设备详情", () => detail(d)),
       ));
-    } else quick.push(button("重新申请", () => reapply(a), "primary"));
+    } else if (guidedInspection(a)) quick.push(guideLink(device(t.device_id)));
+    else quick.push(button("重新申请", () => reapply(a), "primary"));
   }
+  if (a.applicant === me.user_id && pendingApproval(a) && (a.action === "inspect_grant" || guidedInspection(a)))
+    elements.unshift(node("small", "muted", "页面打开时每 5 秒核对一次审批进度。可复制申请链接交给独立审批人。"));
   if (!a.consumed && ["pending", "approved"].includes(a.state))
     quick.push(refreshRecord("刷新进度", () => trackedRequest(a)()));
   if (!a.consumed && ["pending", "approved"].includes(a.state)) {
@@ -913,7 +916,8 @@ function review(a) {
   elements.push(row(copyApprovalLink(a), button("在审批中心定位", () => change("approvals", "", a.approval_id))));
   elements.push(sheetActions(...quick));
   sheet(labels[a.action] + " · " + approvalState(a), elements, actions, "approvals");
-  $("caption").replaceChildren(labels[a.action], badge(a.state, approvalState(a)));
+  $("caption").replaceChildren(guidedInspection(a) ? "受控巡检" : labels[a.action], badge(a.state, approvalState(a)));
+  followInspection(a);
 }
 async function refresh() {
   clearTimeout(timer);

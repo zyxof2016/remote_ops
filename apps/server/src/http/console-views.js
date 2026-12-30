@@ -617,7 +617,7 @@ function render() {
   $("org").textContent = me.org_id;
   $("subtitle").textContent = {
     desk: "按当前账号的权限汇总告警、工单、审批和变更任务",
-    remote: "选择设备，申请巡检或维护。每次访问按审批范围执行，结果可回放。",
+    remote: "选择设备，按步骤完成只读巡检。维护和故障处置单独申请。",
     inbox: "最近 200 条站内通知，未读优先。阅读消息不会接手告警",
     probes: "查看 Agent 实际上报的服务健康和本机探针计划",
     routes: "按设备组选择站内接收人，查看值班与外部路由",
@@ -643,7 +643,7 @@ function render() {
   if (view==="remote") {
     actions.append(button("主机权限",()=>hostPermissions(),"link"));
     actions.append(button("在线会话 · "+(workRooms?.items.filter(r=>r.online).length||0)+(workRooms?.host_pending?.length?" · 待核验 "+workRooms.host_pending.length:""),liveRooms,"","link"));
-    if(devices.some(remoteReady)) actions.append(button("新建维护计划",pickPlan,"primary","plus"));
+    if(devices.some(remoteReady)) actions.append(button("新建维护计划",pickPlan,"","plus"));
   }
   if (view === "devices" && groups.some((g) => can("device_admin", g)))
     actions.append(button("登记设备", register, "primary", "plus"));
@@ -796,6 +796,7 @@ function draw() {
         row(
           !setup && monitorLink(d),
           remoteShortcut(d),
+          (remoteAccess(d) || can("monitoring_admin",d)) && guideLink(d),
           button(setup ? "继续接入" : "详情", () => detail(d)),
         ),
       );

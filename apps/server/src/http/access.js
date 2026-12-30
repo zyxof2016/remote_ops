@@ -1,6 +1,7 @@
 // Inspection eligibility, authenticator replacement and enrollment guidance.
 Object.assign(labels,{inspect_grant:"巡检资格",mfa_recovery:"更换验证器"});
 Object.assign(messages,{
+  inspection_pending_grant:"该账号和设备已有待审批的资格申请，请刷新后查看原单。",
   access_changed:"账号权限、部署或有效期已变化，请刷新后重新核对。",
   recovery_invalid:"无法核实恢复申请。请检查组织、用户名、密码与绑定状态，或重新开始。",
   recovery_pending:"已有更换申请待复核，请联系审批人核对。有效期为一小时。",
@@ -43,19 +44,27 @@ async function accessDesk(){
   parts.push(sheetActions(button("申请资格",()=>grantInspection(),"primary"),button("备份与恢复",()=>showBackup(accessData.backups))));
   sheet("巡检资格管理",parts,[],"bindings");
 }
-function grantInspection(prior){
+function grantInspection(prior, focus){
   const people=stage.accounts.items.filter(x=>x.active && x.activated && (!prior||x.user_id===prior.user_id));
   const targets=devices.filter(d=>d.state==="enabled" && d.deployment_id && (!prior||d.device_id===prior.device_id));
   if(!people.length||!targets.length)return sheet("暂不可申请",[node("p","guide","需要已激活账号和已启用且完成部署的设备。")]);
   const no=ticket();no.lastChild.value="SCOPE-"+crypto.randomUUID().slice(0,8);
-  const end=dateInput("资格截止时间（最多 8 天）","until",1440);
-  if(prior)end.lastChild.value=new Date(Math.min(Date.parse(prior.valid_until)+86400000,workTime()+7*86400000)-new Date().getTimezoneOffset()*60000).toISOString().slice(0,16);
+  const end=dateInput("资格截止时间（最多 8 天）","until",focus ? 120 : 1440);
+  if (focus) no.lastChild.readOnly = true;
+  if(prior && !focus)end.lastChild.value=new Date(Math.min(Date.parse(prior.valid_until)+86400000,workTime()+7*86400000)-new Date().getTimezoneOffset()*60000).toISOString().slice(0,16);
   sheet(prior?"续期巡检资格":"申请巡检资格",[
     node("p","guide","申请人与受益人都不能自批。审批后只授予当前部署的巡检申请资格，不增加运维角色。"),
+    focus ? facts([["账号",me.user_id],["设备",focus.asset_code+" · "+focus.name],["部署",focus.deployment_id]]) :
     field("账号","user_id",prior?.user_id||"",[...(!prior?[["","请选择已有设备查看权的账号"]]:[]),...people.map(p=>[p.user_id,p.user_id+" · "+(p.display_name||p.user_id)])]),
-    field("目标设备","device_id",prior?.device_id||"",[...(!prior?[["","选择一台设备"]]:[]),...targets.map(d=>[d.device_id,d.asset_code+" · "+d.name])]),
+    !focus && field("目标设备","device_id",prior?.device_id||"",[...(!prior?[["","选择一台设备"]]:[]),...targets.map(d=>[d.device_id,d.asset_code+" · "+d.name])]),
     prior&&pair("原截止时间",time(prior.valid_until)),end,no,reason()
   ],[["提交资格申请",async(f,key)=>{
+    if (focus) {
+      f.user_id = me.user_id;
+      f.device_id = focus.device_id;
+      const latest = device(f.device_id);
+      if (!latest || latest.deployment_id !== focus.deployment_id || latest.version !== focus.version) throw Error(messages.access_changed);
+    }
     const d=device(f.device_id),until=Date.parse(f.until),now=workTime();
     if(!d||!Number.isFinite(until)||until<now+1800000||until>now+8*86400000||(prior&&until<=Date.parse(prior.valid_until)))throw Error("请设置至少 30 分钟、最多 8 天的期限。续期须晚于原截止时间。");
     return trackedRequest(await api("/approvals",{action:"inspect_grant",parameters:{user_id:f.user_id},
@@ -63,19 +72,23 @@ function grantInspection(prior){
       redeem_by:iso(Math.min(until,now+4*3600000)),authorized_until:iso(until)},{key}));
   }]],"bindings");
 }
-function removeInspection(x,d){
+function removeInspection(x,d,session){
   sheet("撤销巡检资格",[facts([["账号",x.user_id],["设备",d.asset_code],["部署",x.deployment_id],["资格至",time(x.valid_until)]]),
     node("p","guide","同时撤销相关待审续期和活动巡检。历史记录保留，其他权限不变。"),reason()],
     [["确认撤销",async(f,key)=>{
       const {user_id,device_id,deployment_id,valid_until}=x;
       await api("/inspection-access",{user_id,device_id,deployment_id,valid_until,reason:f.reason},{key});
+      if (session) {
+        session.joined = false;
+        return () => stationSync(session);
+      }
       return accessDesk;
     },"danger"]],"bindings");
 }
 let accessData=null;
 function accessButtons(actions){
   if(!accessData||!["users","bindings","remote","desk"].includes(view))return;
-  if(view!=="desk")actions.append(button("巡检资格",accessDesk));
+  if(view!=="desk")actions.append(button(view==="remote"?"管理巡检资格":"巡检资格",accessDesk));
   const count=accessData.backups.filter(b=>b.status!=="ok").length;
   actions.append(button(count?"备份待核验 · "+count:"备份正常",()=>showBackup(accessData.backups),count?"danger":""));
 }

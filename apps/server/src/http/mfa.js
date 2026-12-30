@@ -86,6 +86,7 @@ function requestInspection(d) {
   const id="CHECK-"+new Date().toISOString().slice(0,16).replace(/\D/g,"")+"-"+crypto.randomUUID().slice(0,4);
   const no=ticket();
   no.querySelector("input").value=id;
+  no.lastChild.readOnly=true;
   sheet("申请受控巡检",[
     facts([["设备",d.asset_code],["申请人",me.user_id],["审批与执行截止",time(end)]]),
     level,detail,no,reason()

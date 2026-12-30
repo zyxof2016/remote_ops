@@ -63,8 +63,9 @@ module.exports = async function ({ login, url, button, click, item, title, close
       close,
       gatewayKey,
     });
-  await click(p, "申请巡检", "#opsSummary");
-  assert(await item(p, "inspection").isChecked());
+  assert.equal(await button(p,"申请巡检","#opsSummary").count(),0);
+  await click(p, "新建维护计划", "#opsSummary");
+  assert(!(await item(p, "inspection").isChecked()));
   assert(!(await item(p, "terminal").isChecked()));
   await close(p);
   await click(p, "新建计划", "tbody");

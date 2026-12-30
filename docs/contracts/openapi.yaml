@@ -2174,6 +2174,9 @@ paths:
       tags:
       - 授权
       operationId: requestApproval
+      description: |
+        同一组织、受益账号、设备和部署仅允许一张有效待审的 inspect_grant 申请。
+        原幂等键重试返回原单，使用其他键重复申请返回 409 inspection_pending_grant。
       summary: 提交冻结的操作范围
       requestBody:
         required: true

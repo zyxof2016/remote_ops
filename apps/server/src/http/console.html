@@ -875,6 +875,31 @@
       .remoteRecord small {display:block;margin-top:4px;color:#566e82;overflow-wrap:anywhere}
       .remoteProgress {width:100%;accent-color:#087d6d}
       #opsSummary{margin-bottom:18px;border-radius:15px;background:white;border:1px solid #d7e4e9;overflow:hidden}
+      .inspectGuide{min-width:0;color:#18354a;overflow-wrap:anywhere}
+      #opsSummary .inspectGuide{padding:18px 20px 0}
+      .inspectSteps{display:flex;align-items:center;list-style:none;margin:0;padding:0 0 16px;gap:8px}
+      .inspectSteps li{display:flex;gap:7px;align-items:center;color:#576e82;font-size:13px;white-space:nowrap}
+      .inspectSteps li:not(:last-child){flex:1}
+      .inspectSteps li:not(:last-child):after{content:"";flex:1;border-top:1px solid #d6e1e8}
+      .inspectSteps span{display:grid;place-items:center;width:23px;height:23px;border-radius:50%;background:#eff3f6;font-size:12px;font-weight:650}
+      .inspectSteps .complete span{color:#006858;background:#d6f4eb}
+      .inspectSteps .current{font-weight:650;color:#04695e}
+      .inspectSteps .current span{background:#087968;color:white}
+      .inspectNext{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;padding:16px 18px;border-radius:10px;border:1px solid #c9e6e2;background:#f1faf8}
+      .inspectNext>div:first-child{flex:1 1 260px;min-width:0}
+      .inspectNext small{display:block;color:#486474;margin-top:5px;line-height:1.6}
+      .inspectNext>.row{min-width:0;flex-wrap:wrap}
+      .inspectNext button{white-space:normal}
+      .inspectDetails summary{cursor:pointer;color:#315267;font-size:14px}
+      .inspectDetails[open] summary{margin-bottom:10px}
+      .workPane,.inspectGuide{container-type:inline-size}
+      @container (max-width:660px){
+        .inspectSteps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+        .inspectSteps li:not(:last-child):after{display:none}
+        .inspectNext{padding:13px}
+      }
+      @container (max-width:280px){.inspectSteps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(max-width:760px){#opsSummary .inspectGuide{padding:14px 12px 0}.opsFocus select{max-width:100%}}
       .operationEntries{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:0 18px 18px}
       .operationEntries .operationEntry{display:block;min-width:0;height:auto;text-align:left;padding:12px 14px;border:1px solid #d8e5eb;border-radius:10px;background:#fafcfd;color:#104f59;font-weight:650;white-space:normal;line-height:1.5}
       .operationEntry small{display:block;color:#52677b;font-size:13px;font-weight:400;margin-top:3px;overflow-wrap:anywhere}

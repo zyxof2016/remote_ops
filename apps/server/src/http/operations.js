@@ -44,7 +44,7 @@ function serviceCenter(d) {
         "guide",
         q.total
           ? "接手告警并建单，由负责人选择处置方案。审批后 Agent 执行一次，验收通过后由负责人结单。"
-          : "当前没有待处理的服务故障。例行巡检和变更核验可从主动维护发起。",
+          : "当前没有待处理的服务故障。请在巡检向导读取快照，变更核验使用主动维护。",
       ),
       ...serviceQueue(d),
       closed.length && node("strong", "sectionLabel", "最近结单"),
@@ -234,7 +234,7 @@ function maintenanceCheck(d) {
   const current = remoteSessions(d).find(remoteOwn);
   if (current) return current.state === "approved" ? openRemote(current) : review(current);
   const block = maintenanceBlock(d);
-  if (!block) return requestPlan(d, false, true);
+  if (!block) return requestPlan(d, true);
   sheet(
     "主动维护 · 接入检查",
     [
@@ -329,7 +329,7 @@ function operationEntries(d, current) {
         : "无原生授权 · 去配置",
     () => serviceAccess(d),
   );
-  entry("主动维护", current ? "已有申请 · 查看进度" : maintenanceBlock(d) || "预约巡检与验收", () =>
+  entry("主动维护", current ? "已有申请 · 查看进度" : maintenanceBlock(d) || "预约维护与验收", () =>
     maintenanceCheck(d),
   );
   entry("故障处置", q.total ? q.total + " 项待处理" : "无待办 · 查看结单", () => serviceCenter(d), !!q.total);

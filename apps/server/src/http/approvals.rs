@@ -146,8 +146,27 @@ pub(super) async fn create(
             let user = b.parameters["user_id"]
                 .as_str()
                 .ok_or(Problem(422, "invalid_scope"))?;
-            b.parameters =
-                access::scope(&mut tx, &u, &json!(b.targets[0]), user, b.authorized_until).await?;
+            let target = &b.targets[0];
+            let parameters =
+                access::scope(&mut tx, &u, &json!(target), user, b.authorized_until).await?;
+            // begin() holds the organization policy lock. An idempotent retry
+            // skipped this branch, but a second tab may use a different key.
+            let pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM ops.approvals WHERE org_id=$1 AND action='inspect_grant'
+                 AND state='pending' AND redeem_by>clock_timestamp()
+                 AND scope#>>'{parameters,user_id}'=$2 AND scope#>>'{targets,0,device_id}'=$3
+                 AND scope#>>'{targets,0,deployment_id}'=$4)",
+            )
+            .bind(&u.org)
+            .bind(user)
+            .bind(&target.device_id)
+            .bind(&target.deployment_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if pending {
+                return Err(Problem(409, "inspection_pending_grant"));
+            }
+            b.parameters = parameters;
         } else if b.action == "bind_role" {
             require(&mut tx, &u, "security_admin", None, None).await?;
             check(target.is_none())?;

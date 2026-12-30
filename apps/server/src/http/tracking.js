@@ -1,6 +1,7 @@
 // Keep each handoff tied to an approval ID. Ticket numbers may be reused.
 const approvalViews = {
   remote_session: ["remote"],
+  inspect_grant: ["remote", "users", "bindings"],
   maintenance_window: ["windows"],
   schedule: ["shifts", "routes"],
   rule_change: ["rules"],
@@ -23,10 +24,18 @@ function approvalState(a) {
   return a.state === "pending" ? "待审批" : labels[a.state];
 }
 function nextStep(a) {
-  if(a.action==="inspect_grant")return a.consumed?"仅开放申请入口。请由获授权人到远程运维单独申请巡检会话。":"仅限选定设备的当前部署，审批通过后自动生效。不会授予处置或终端权限。";
+  if (a.action === "inspect_grant") {
+    if (a.consumed) return "资格审批已执行。当前资格以设备上的有效记录为准，每次会话仍需独立审批。";
+    return a.state === "pending" ? "仅允许申请当前部署的只读巡检。由独立人员复核，批准后自动生效。" : "此申请已结束，请返回巡检向导核对当前资格。";
+  }
   if(a.action==="mfa_recovery")return a.consumed?"旧验证器及登录会话已失效，使用新动态码登录。":"切勿索取密码或验证码。请通过组织已登记的独立联系方式与本人核对申请编号。两人通过后才替换绑定并清除旧会话。";
   if (a.action === "remote_session") {
     if(a.first_review && a.state==="pending")return "初审已通过。还需另一位独立审批人复核。";
+    if (guidedInspection(a)) {
+      if (a.state === "pending") return "请核对设备、范围和申请人。批准后须由申请人验证个人动态码。";
+      if (a.state === "approved") return "审批已通过。由申请人进入会话并验证新的动态码，再执行巡检。";
+      return "本次申请已结束。可回放记录或返回巡检向导重新申请。";
+    }
     if (a.parameters.host_access) return a.state === "approved" ? "申请人须在独立网关验证个人 MFA，录像开启后才允许交接。" :
       a.state === "pending" ? "请核对设备部署、受限角色和申请人身份。" : "平台已停止授权，请在在线会话核对网关断开与录像归档回执。";
     if(a.parameters.host)return "本申请仅用于关联审计。平台不会签发主机权限，外部登录和撤权请在 Teleport 中核验。";
@@ -124,9 +133,21 @@ function trackedRequest(a) {
   };
 }
 function resultButton(a) {
-  if (a.action==="inspect_grant" && a.consumed && accessData) return button("核对巡检资格",accessDesk);
+  if (a.action === "inspect_grant" && a.state !== "pending") {
+    const d = device(a.targets[0].device_id);
+    if (d && a.parameters.user_id === me.user_id && canView("remote")) {
+      const ready = nomination(d) && !remoteSessions(d).some(remoteOwn) && inspectionReady(d);
+      if (ready && Date.parse(nomination(d).valid_until) - workTime() >= 15 * 60000 + 1000)
+        return button(personalFactor.enabled ? "申请受控巡检" : "绑定巡检动态码", () => {
+          focusInspection(d);
+          requestInspection(d);
+        }, "primary");
+      return button("返回巡检向导", () => focusInspection(d), "primary");
+    }
+    return accessData && button("核对巡检资格", accessDesk);
+  }
   if (a.action === "remote_session" && a.state !== "pending" && remoteAccess(device(a.targets[0].device_id)))
-    return button(a.state === "approved" ? "进入会话" : "审计回放", () => openRemote(a, a.state === "approved" ? "terminal" : "audit"), "primary");
+    return button(a.state === "approved" ? (guidedInspection(a) && a.applicant !== me.user_id ? "查看会话" : "进入会话") : "审计回放", () => openRemote(a, a.state === "approved" ? "terminal" : "audit"), "primary");
   const id = a.result_id,
     p = a.parameters;
   if (a.action === "remediation") {
@@ -229,6 +250,7 @@ function emptyGuide(empty) {
 // Only route names and explicit approval links travel in the fragment.
 // Search terms, invitation codes, tokens and form values stay out of URLs.
 function routeName() {
+  if (view === "remote" && focusAsset) return "inspect/" + encodeURIComponent(focusAsset);
   return view === "releases" && releaseTab === "configs" ? "releases/configs" : view;
 }
 function saveRoute() {
@@ -239,10 +261,12 @@ async function loadRoute() {
   const key = location.hash.slice(1);
   const approval = /^approvals\/([A-Za-z0-9_-]{1,64})$/.exec(key);
   stopStation(true);
+  const inspect = /^inspect\/([A-Za-z0-9_-]{1,64})$/.exec(key);
+  if (inspect) focusAsset = inspect[1];
   const bench = /^remote\/([A-Za-z0-9_-]{1,64})$/.exec(key);
   const config = key === "releases/configs";
   $("sheet").close();
-  view = bench ? "remote" : approval ? "approvals" : config ? "releases" : Object.hasOwn(titles, key) ? key : "desk";
+  view = bench || inspect ? "remote" : approval ? "approvals" : config ? "releases" : Object.hasOwn(titles, key) ? key : "desk";
   releaseTab = config ? "configs" : "batches";
   query = group = approvalSource = status = "";
   selectedResult = null;
