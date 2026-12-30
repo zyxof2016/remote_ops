@@ -39,7 +39,7 @@ const ownReview = (a) =>
   pendingApproval(a) && a.first_review?.reviewer !== me.user_id &&
   orgRole("approver") &&
   a.applicant !== me.user_id &&
-  !(a.action === "bind_role" && a.parameters.user_id === me.user_id);
+  !(["bind_role","inspect_grant"].includes(a.action) && a.parameters.user_id === me.user_id);
 const toExecute = (a) => a.state === "approved" && !a.consumed && a.action !== "remote_session" && !isAutomatic(a) && a.applicant === me.user_id;
 const activeCase = (c) => c.state !== "closed";
 const mine = (c) => c.owner === me.user_id && activeCase(c);

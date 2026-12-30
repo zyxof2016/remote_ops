@@ -777,7 +777,7 @@ function renderOpsSummary() {
     current ? current.state === "approved" ? button("打开工作台",()=>openRemote(current),"primary") : approvalButton(current) :
       inspectionReady(active) ? button(personalFactor.enabled?"申请受控巡检":"绑定巡检动态码",()=>requestInspection(active),"primary") :
       remoteReady(active) && button("申请巡检",()=>requestPlan(active,true),"primary"),
-    button("主机终端",()=>gatewayCheck(active)),
+    !inspectOnly(active) && button("主机终端",()=>gatewayCheck(active)),
     todo && button("复核申请",()=>review(todo)),
     records.length && button("历史记录",()=>remoteDesk(active)),
   );
@@ -790,7 +790,7 @@ function renderOpsSummary() {
     pair("主机终端",hostState(active)),
   );
   root.append(summary, meta);
-  if(nomination(active)) root.append(node("p","guide","Remote Ops 0.3.0 · 只读巡检 · "+(personalFactor.enabled?"已绑定个人动态码":"请先绑定个人动态码")+" · 申请资格至 "+time(nomination(active).valid_until)+"。审批通过后，进入会话需本人再次验证。"));
-  if(!nomination(active)||can("operator",active)||can("monitoring_admin",active)) root.append(operationEntries(active,current));
+  if(nomination(active)||inspectOnly(active)) root.append(node("p","guide","只读巡检 · "+inspectionHint(active)));
+  if(!inspectOnly(active)) root.append(operationEntries(active,current));
   root.hidden = false;
 }

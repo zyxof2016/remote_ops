@@ -41,6 +41,8 @@ pub(super) struct RequestBody {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Decision {
+    #[serde(default)]
+    identity_verified: bool,
     decision: String,
     reason: String,
 }
@@ -52,9 +54,9 @@ struct Move {
 }
 
 const SELECT:&str="SELECT a.scope || jsonb_strip_nulls(jsonb_build_object('approval_id',approval_id,'action',action,'applicant',applicant,
-    'first_review',CASE WHEN a.action='remote_session' AND a.scope->'parameters'->>'dual_review'='true'
+    'first_review',CASE WHEN a.action IN ('remote_session','mfa_recovery') AND a.scope->'parameters'->>'dual_review'='true'
        THEN (SELECT details->'result' FROM ops.audit_log e WHERE e.org_id=a.org_id
-         AND e.device_id=a.scope->'targets'->0->>'device_id' AND e.action='work_event'
+         AND e.device_id IS NOT DISTINCT FROM (a.scope#>>'{targets,0,device_id}') AND e.action='work_event'
          AND e.details->>'approval_id'=a.approval_id AND e.details->>'kind'='first_review') END,
     'reviewer',reviewer,'review_note',review_note,'revocation_note',revocation_note,'result_id',result_id,
     'redeem_by',ops.utc_stamp(redeem_by),'authorized_until',ops.utc_stamp(authorized_until),'version',version,
@@ -134,6 +136,18 @@ pub(super) async fn create(
             b.parameters = policy::validate(&mut tx, &u, &b.action, b.parameters).await?;
         } else if b.action == "rollout" {
             b.parameters = release::validate(&mut tx, &u, b.parameters, &b.targets).await?;
+        } else if b.action == "inspect_grant" {
+            check(
+                a.totp.is_some()
+                    && u.session.is_some()
+                    && b.targets.len() == 1
+                    && b.parameters.as_object().is_some_and(|p| p.len() == 1),
+            )?;
+            let user = b.parameters["user_id"]
+                .as_str()
+                .ok_or(Problem(422, "invalid_scope"))?;
+            b.parameters =
+                access::scope(&mut tx, &u, &json!(b.targets[0]), user, b.authorized_until).await?;
         } else if b.action == "bind_role" {
             require(&mut tx, &u, "security_admin", None, None).await?;
             check(target.is_none())?;
@@ -254,7 +268,8 @@ pub(super) async fn decide(
     require(&mut tx, &u, "approver", None, None).await?;
     let current = get(&mut tx, &u, &key).await?;
     if current["applicant"] == u.user
-        || (current["action"] == "bind_role" && current["parameters"]["user_id"] == u.user)
+        || ((current["action"] == "bind_role" || current["action"] == "inspect_grant")
+            && current["parameters"]["user_id"] == u.user)
     {
         return Err(Problem(403, "self_approval"));
     }
@@ -275,27 +290,31 @@ pub(super) async fn decide(
         if current["state"] != "pending" {
             return Err(Problem(409, "invalid_state"));
         }
-        if current["action"] == "remote_session" {
+        if current["action"] == "remote_session" || current["action"] == "mfa_recovery" {
             let dual = current["parameters"]["dual_review"] == true;
             if dual && current["first_review"]["reviewer"] == u.user {
                 return Err(Problem(403, "repeat_review"));
             }
             if d.decision == "approve" {
-                let mut applicant = u.clone();
-                applicant.user = current["applicant"]
-                    .as_str()
-                    .ok_or(Problem(422, "invalid_scope"))?
-                    .to_owned();
-                remote::validate(
-                    &mut tx,
-                    &applicant,
-                    &current["targets"][0],
-                    &current["parameters"],
-                    false,
-                )
-                .await?;
-                teleport::verify(&a, &u.org, &current)?;
-                workbench::verify(&a, &u.org, &current)?;
+                if current["action"] == "mfa_recovery" {
+                    check(a.totp.is_some() && d.identity_verified && u.session.is_some())?;
+                } else {
+                    let mut applicant = u.clone();
+                    applicant.user = current["applicant"]
+                        .as_str()
+                        .ok_or(Problem(422, "invalid_scope"))?
+                        .to_owned();
+                    remote::validate(
+                        &mut tx,
+                        &applicant,
+                        &current["targets"][0],
+                        &current["parameters"],
+                        false,
+                    )
+                    .await?;
+                    teleport::verify(&a, &u.org, &current)?;
+                    workbench::verify(&a, &u.org, &current)?;
+                }
                 if dual && current["first_review"].is_null() {
                     // Remain pending. The frozen scope and final reviewer are untouched.
                     sqlx::query("UPDATE ops.approvals SET version=version+1 WHERE org_id=$1 AND approval_id=$2")
@@ -319,7 +338,14 @@ pub(super) async fn decide(
         sqlx::query("UPDATE ops.approvals SET reviewer=$3,state=$4,review_note=$5,version=version+1 WHERE org_id=$1 AND approval_id=$2")
             .bind(&u.org).bind(&key).bind(&u.user).bind(if d.decision=="approve"{"approved"}else{"denied"}).bind(&d.reason).execute(&mut *tx).await?;
         if d.decision == "approve" {
+            if current["action"] == "mfa_recovery" || current["action"] == "inspect_grant" {
+                check(a.totp.is_some() && u.session.is_some())?;
+                access::apply(&mut tx, &u, &current, &key).await?;
+            }
             super::release::on_approval(&mut tx, &u, &current, &key).await?;
+        }
+        if current["action"] == "mfa_recovery" {
+            access::discard(&mut tx, &u.org, &key).await?;
         }
         if current["action"] == "remediation" {
             incidents::reviewed(&mut tx, &u, &key, &d.decision, &d.reason).await?;
@@ -379,6 +405,9 @@ pub(super) async fn revoke(
             let active=sqlx::query("UPDATE ops.work_rooms SET seen_at=NULL WHERE org_id=$1 AND approval_id=$2 AND seen_at IS NOT NULL")
                 .bind(&u.org).bind(&key).execute(&mut *tx).await?;
             audit(&mut tx,&u,current["targets"][0]["device_id"].as_str(),"work_event",json!({"approval_id":key,"kind":"inspection_closed","result":{"revoked":true,"room_cleared":active.rows_affected()==1}})).await?;
+        }
+        if current["action"] == "mfa_recovery" {
+            access::discard(&mut tx, &u.org, &key).await?;
         }
         if current["action"] == "remediation" {
             incidents::reviewed(&mut tx, &u, &key, "revoke", &r.reason).await?;

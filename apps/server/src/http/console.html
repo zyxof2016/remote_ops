@@ -937,6 +937,13 @@
       .ttyDisplay .xterm{width:max-content}
       .ttyBox .ttySlider{min-width:100px;flex:1;accent-color:#08786d}
       .ttyBox select{width:86px}
+      .setupProgress{padding:12px;border:1px solid #d8e3ee;border-radius:12px;background:#f8fbfe}
+      .setupSteps{display:flex;flex-wrap:wrap;gap:6px 12px;margin-bottom:8px}
+      .setupSteps span{color:#536679;font-size:13px}
+      .setupSteps .complete{color:#08674c}
+      .setupSteps .current{color:#1556af;font-weight:650}
+      .setupHelp summary{cursor:pointer;color:#195795;font-size:13px}
+      .setupHelp pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:0;margin:8px 0}
     </style>
     <script src="/console.js" defer></script>
     <style>
@@ -958,6 +965,7 @@
         <label>动态码（已绑定时填写）<input name="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" pattern="[0-9]{6}" /></label>
         <p class="error" role="alert" id="loginError"></p>
         <button class="primary">登录</button>
+        <button type="button" class="link" id="recoverFactor">验证器丢失</button>
         <button type="button" class="link" id="activateUser">使用邀请码设置密码</button>
         <a href="/" class="link">使用只读令牌查看监控</a>
         <!-- login-end -->

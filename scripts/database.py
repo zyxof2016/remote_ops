@@ -83,6 +83,19 @@ def digest(path):
     return h.hexdigest()
 
 
+MFA_COUNTS = """SELECT json_build_object(
+ 'console_totp',(SELECT count(*) FROM ops.console_totp WHERE enabled_at IS NOT NULL),
+ 'console_inspectors',(SELECT count(*) FROM ops.console_inspectors));"""
+
+
+def record(env, kind, sha):
+    if kind not in ("database", "sealed", "drill") or len(sha) != 64 or set(sha) - set("0123456789abcdef"):
+        raise ValueError("invalid backup metadata")
+    if sql(env, "SELECT to_regclass('ops.console_backup_status') IS NOT NULL") == "t":
+        sql(env, f"""INSERT INTO ops.console_backup_status VALUES('{kind}',clock_timestamp(),'{sha}')
+           ON CONFLICT(kind) DO UPDATE SET completed_at=excluded.completed_at,archive_sha256=excluded.archive_sha256""")
+
+
 def backup(directory):
     env = db_env("DATABASE_URL")
     directory.mkdir(mode=0o700)
@@ -103,6 +116,12 @@ def backup(directory):
                 source.stdin.write(WORK_COUNTS + "\n")
                 source.stdin.flush()
                 counts.update(json.loads(source.stdout.readline()))
+            source.stdin.write("SELECT to_regclass('ops.console_rebind') IS NOT NULL;\n")
+            source.stdin.flush()
+            if source.stdout.readline().strip() == "t":
+                source.stdin.write(MFA_COUNTS + "\n")
+                source.stdin.flush()
+                counts.update(json.loads(source.stdout.readline()))
             with archive.open("xb") as out:
                 run(
                     [
@@ -115,6 +134,7 @@ def backup(directory):
                         "--exclude-table-data=ops.oidc_requests",
                         "--exclude-table-data=ops.login_limits",
                         "--exclude-table-data=ops.agent_activation",
+                        "--exclude-table-data=ops.console_rebind",
                     ],
                     env,
                     stdout=out,
@@ -126,6 +146,10 @@ def backup(directory):
             source.wait()
     manifest = {"sha256": digest(archive), "counts": counts}
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    run(["pg_restore","--list",str(archive)],env,stdout=subprocess.DEVNULL)
+    if digest(archive) != manifest["sha256"]:
+        raise ValueError("backup checksum failed")
+    record(env, "database", manifest["sha256"])
     return manifest
 
 
@@ -160,6 +184,10 @@ def restore(directory):
     counts = json.loads(sql(env, COUNTS))
     if counts["migration"] >= 20:
         counts.update(json.loads(sql(env, WORK_COUNTS)))
+    if "console_totp" in manifest["counts"]:
+        counts.update(json.loads(sql(env, MFA_COUNTS)))
+        if sql(env,"SELECT count(*) FROM ops.console_rebind") != "0":
+            raise ValueError("unexpected recovery challenges")
     if counts != manifest["counts"] or sql(env, "SELECT count(*) FROM ops.web_sessions") != "0":
         raise ValueError("restore reconciliation failed in " + name)
     return {"isolated_database": name, "counts": counts, "frozen": True}

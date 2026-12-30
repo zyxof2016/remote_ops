@@ -23,6 +23,8 @@ function approvalState(a) {
   return a.state === "pending" ? "待审批" : labels[a.state];
 }
 function nextStep(a) {
+  if(a.action==="inspect_grant")return a.consumed?"仅开放申请入口。请由获授权人到远程运维单独申请巡检会话。":"仅限选定设备的当前部署，审批通过后自动生效。不会授予处置或终端权限。";
+  if(a.action==="mfa_recovery")return a.consumed?"旧验证器及登录会话已失效，使用新动态码登录。":"切勿索取密码或验证码。请通过组织已登记的独立联系方式与本人核对申请编号。两人通过后才替换绑定并清除旧会话。";
   if (a.action === "remote_session") {
     if(a.first_review && a.state==="pending")return "初审已通过。还需另一位独立审批人复核。";
     if (a.parameters.host_access) return a.state === "approved" ? "申请人须在独立网关验证个人 MFA，录像开启后才允许交接。" :
@@ -122,6 +124,7 @@ function trackedRequest(a) {
   };
 }
 function resultButton(a) {
+  if (a.action==="inspect_grant" && a.consumed && accessData) return button("核对巡检资格",accessDesk);
   if (a.action === "remote_session" && a.state !== "pending" && remoteAccess(device(a.targets[0].device_id)))
     return button(a.state === "approved" ? "进入会话" : "审计回放", () => openRemote(a, a.state === "approved" ? "terminal" : "audit"), "primary");
   const id = a.result_id,

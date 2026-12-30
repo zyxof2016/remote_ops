@@ -10,13 +10,26 @@ CREATE TABLE IF NOT EXISTS ops.console_totp (
     CHECK ((enabled_at IS NULL) = (pending_until IS NOT NULL)),
     CHECK ((enabled_at IS NULL) = (last_step IS NULL))
 );
--- Permission to *apply* only. The console cannot add its own candidates.
+-- Permission to *apply* only. Grant transitions require the independent approval workflow.
 CREATE TABLE IF NOT EXISTS ops.console_inspectors (
     org_id ops.ref_id, user_id ops.ref_id, device_id ops.ref_id, deployment_id ops.ref_id,
     valid_until timestamptz NOT NULL,
     PRIMARY KEY (org_id,user_id,device_id,deployment_id),
     FOREIGN KEY (org_id,user_id) REFERENCES ops.members,
     FOREIGN KEY (org_id,device_id,deployment_id) REFERENCES ops.deployments
+);
+-- A confirmed replacement stays sealed until two independent reviews.
+-- Never put its secret, request proof, or password in the approval.
+CREATE TABLE IF NOT EXISTS ops.console_rebind (
+    org_id ops.ref_id, user_id ops.ref_id, request_id ops.ref_id UNIQUE NOT NULL,
+    sealed bytea NOT NULL CHECK(octet_length(sealed)=48),
+    previous_factor timestamptz NOT NULL, credential_tag text NOT NULL,
+    expires_at timestamptz NOT NULL, confirmed_step bigint,
+    PRIMARY KEY(org_id,user_id), FOREIGN KEY(org_id,user_id) REFERENCES ops.members
+);
+CREATE TABLE IF NOT EXISTS ops.console_backup_status (
+    kind text PRIMARY KEY CHECK(kind IN ('database','sealed','drill')),
+    completed_at timestamptz NOT NULL, archive_sha256 text NOT NULL CHECK(length(archive_sha256)=64)
 );
 -- Fail closed for an enrolled password user even if an old binary is started.
 CREATE OR REPLACE FUNCTION ops.check_console_login() RETURNS trigger
@@ -36,7 +49,8 @@ DO $$
 BEGIN
  IF EXISTS(SELECT FROM pg_roles WHERE rolname='ops_runtime') THEN
     GRANT SELECT,INSERT,UPDATE,DELETE ON ops.console_totp TO ops_runtime;
-    GRANT SELECT ON ops.console_inspectors TO ops_runtime;
+    GRANT SELECT ON ops.console_backup_status TO ops_runtime;
+    GRANT SELECT,INSERT,UPDATE,DELETE ON ops.console_rebind,ops.console_inspectors TO ops_runtime;
  END IF;
 END $$;
 COMMIT;

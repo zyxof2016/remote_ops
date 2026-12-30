@@ -252,6 +252,7 @@ function activationGuide(d, setup) {
   secret.setAttribute("aria-live", "polite");
   notice.setAttribute("role", "status");
   const download = () => installerDownload(setup, notice);
+  const steps=enrollmentSteps(d,setup);
   async function progress() {
     const fresh = await api(path);
     if (!guide.isConnected || !$("sheet").open || session !== csrf) return;
@@ -322,7 +323,7 @@ function activationGuide(d, setup) {
     button("下载接入单", () => downloadSetup(d)),
   );
   guide.append(
-    node("strong", "", "1 · 安装 Agent"),
+    steps,node("strong", "", "1 · 安装 Agent"),
     row(button("下载安装包", download, ""), node("span", "", labels[target] + " · v" + setup.version)),
     node(
       "p",
@@ -517,6 +518,7 @@ async function detail(d) {
       if (!me || session !== csrf) return;
       contents.unshift(setup?.available ? activationGuide(d, setup) : setupGuide(d, c.items));
     }
+    if(d.state==="enabled" && d.deployment_id)contents.unshift(enrollmentSteps(d,null,c.items.some(cert=>cert.state==="active" && Date.parse(cert.expires_at)>workTime())));
     if (c.pending_change) contents.push(node("p", "muted", "等待 Broker 确认 · " + c.pending_change));
     for (const cert of c.items) {
       staged ||= cert.state === "staged";
@@ -836,6 +838,8 @@ function review(a) {
   else if (a.action === "remote_session") info.push(
     ["范围", remoteScope(a)], ["执行限制", "仅查看平台采样和会话报告。现场停服由人员操作，恢复需另行审批。"],
     ["部署编号", t.deployment_id]);
+  if(a.action==="inspect_grant")info.push(["授权用户",p.user_id],["范围","仅可申请只读巡检"],["部署编号",t.deployment_id],["资格截止",time(a.authorized_until)],...(p.previous?[["原截止",time(p.previous)]]:[]));
+  if(a.action==="mfa_recovery")info.push(["申请账号",p.user_id],["审批方式","两位独立审批人核验本人"],...(a.first_review?[["初审人",a.first_review.reviewer],["初审意见",a.first_review.reason]]:[]));
   stageReview(a, info);
   // Put impact, target and requester before the audit identifiers on small screens.
   const priority = ["设备", "设备组", "目标组", "授权用户", "角色", "范围", "规则", "自动执行",
@@ -849,7 +853,7 @@ function review(a) {
     const preview=node("pre","remoteConsole");preview.hidden=true;
     elements.splice(2,0,row(button("复核文档正文",()=>previewDocument(a,preview))),preview);
   }
-  if (!a.consumed && a.applicant === me.user_id && ["expired", "denied", "revoked"].includes(a.state)) {
+  if (!["inspect_grant","mfa_recovery"].includes(a.action) && !a.consumed && a.applicant === me.user_id && ["expired", "denied", "revoked"].includes(a.state)) {
     if (staleRollout(a)) {
       const d = device(t?.device_id);
       elements.push(row(
@@ -868,7 +872,7 @@ function review(a) {
   if (!a.consumed && ["pending", "approved"].includes(a.state)) {
     const path = "/approvals/" + a.approval_id,
       own = a.applicant === me.user_id;
-    const reviewer = !own && orgRole("approver") && !(a.action === "bind_role" && p.user_id === me.user_id);
+    const reviewer = !own && orgRole("approver") && !(["bind_role","inspect_grant"].includes(a.action) && p.user_id === me.user_id);
     if (toExecute(a) && a.action === "remediation" && caseById(p.incident_id))
       quick.push(
         button("开始处置", () => caseAction(caseById(p.incident_id), "start", "开始处置"), "primary"),
@@ -878,11 +882,16 @@ function review(a) {
       const opinion = field("审批意见", "reason");
       opinion.classList.add("decisionNote");
       opinion.lastChild.placeholder = "请填写批准或拒绝的理由";
+      if (a.action==="mfa_recovery") {
+        const confirm=field("独立身份复核","verify","",[["","未确认，不可批准"],["yes","已通过既有可信渠道与本人核对申请编号"]]);
+        confirm.lastChild.required=false;
+        elements.push(confirm);
+      }
       elements.push(opinion);
       for (const decision of ["deny", "approve"])
         actions.push([
           decision === "deny" ? "拒绝" : "批准",
-          async (f, key) => trackedRequest(await api(path + "/decision", { decision, reason: f.reason }, { etag: a.version, key })),
+          async (f, key) => trackedRequest(await api(path + "/decision", { decision, reason: f.reason, ...(a.action==="mfa_recovery"?{identity_verified:f.verify==="yes"}:{}) }, { etag: a.version, key })),
           decision === "deny" ? "danger" : "primary",
         ]);
     } else if ((own || reviewer) && a.action === "remote_session" && a.state === "approved")
@@ -920,13 +929,14 @@ async function refresh() {
       all("/maintenance-windows"),
       who.grants.some((g) => g.role === "security_admin" && g.scope === "org") ? all("/role-bindings") : [],
       loadStage(who),
-      (factor.devices?.length || who.roles.some(k=>["operator","approver","auditor","monitoring_admin"].includes(k))) ? api("/workbench") : null,
+      (factor.available || who.roles.some(k=>["operator","approver","auditor","monitoring_admin"].includes(k))) ? api("/workbench") : null,
+      factor.available && who.grants.some(g=>g.role==="security_admin" && g.scope==="org") ? api("/inspection-access") : null,
     ]);
     if (seq !== generation) return;
     me = who;
     personalFactor=factor;
     $("myFactor").hidden=!factor.available;
-    [devices, groups, alerts, approvals, windows, bindings, stage, workRooms] = data;
+    [devices, groups, alerts, approvals, windows, bindings, stage, workRooms, accessData] = data;
     if (workRooms) workRooms.offset = Date.parse(workRooms.now) - Date.now();
     lastSync = new Date();
     unavailable = false;

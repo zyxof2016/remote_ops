@@ -37,7 +37,7 @@ function personalSecurity() {
     if (me && csrf===token && $("sheet").open && form===$("edit").onsubmit) bindFactor(enrollment);
   }]],"users");
 }
-function bindFactor({width,qr,secret}) {
+function bindFactor({width,qr,secret},recovery=null) {
   const canvas=node("canvas","factorQr"), ctx=canvas.getContext("2d");
   const scale=6;
   canvas.width=canvas.height=(width+8)*scale;
@@ -50,10 +50,17 @@ function bindFactor({width,qr,secret}) {
   const manual=node("details","factorManual");
   manual.append(node("summary","","无法扫码？查看手动密钥"),node("code","",secret),
     node("small","muted","时间型 · SHA1 · 6 位 · 30 秒"));
-  sheet("绑定验证器",[
+  sheet(recovery?"验证新设备":"绑定验证器",[
     node("p","guide","用验证器扫描二维码，5 分钟内完成验证。仅限本人查看，切勿转发或截图。"),
-    canvas, manual, otpInput(),
-  ],[["确认绑定",async f=>{
+    canvas, manual, recovery&&field("再次核验当前密码","password","",null,"password"),otpInput(),
+  ],[[recovery?"提交恢复申请":"确认绑定",async f=>{
+    if(recovery){
+      const result=await api("/auth/recovery",{...recovery,...f});
+      const message="新验证器已核验，仍需两人复核。请本人向审批人分别核对 "+result.ticket+"，截止 "+time(result.redeem_by)+"。通过后使用新动态码登录。";
+      $("loginError").textContent=message;
+      if($("sheet").open)sheet("已提交恢复申请",[node("p","guide",message),facts([["申请编号",result.approval_id]])],[],"users");
+      return;
+    }
     await api("/auth/mfa",{action:"confirm",code:f.code});
     return "动态码已绑定。进入受控巡检时，请使用下一组动态码。";
   }]],"users");

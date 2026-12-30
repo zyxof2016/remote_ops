@@ -7,7 +7,7 @@ Object.assign(messages, {
   remote_busy: "已有未过期的会话或停服申请。请返回设备查看进度。",
   stop_unconfirmed: "尚无本次授权后新触发的服务告警，或已经确认过。请刷新后核对。",
 });
-const remoteAccess = (d) => d && (!!nomination(d) || can("operator", d) || can("auditor", d) || orgRole("approver"));
+const remoteAccess = (d) => d && (!!nomination(d) || historyAllowed(d) || can("operator", d) || can("auditor", d) || orgRole("approver"));
 const remoteScope = (a) =>
   a.parameters.purpose === "workbench" ? planLabel(a.parameters) :
   a.parameters.purpose === "field_stop"
@@ -58,7 +58,7 @@ function remoteRows(add, matches) {
       row(
         remoteReady(d) && !current && button("新建计划", () => requestPlan(d)),
         button("运维详情", () => remoteDesk(d)),
-        button("服务启停", () => remoteServices(d)),
+        !inspectOnly(d) && button("服务启停", () => remoteServices(d)),
         current &&
           (current.state === "approved"
             ? button("进入会话", () => openRemote(current))
@@ -78,18 +78,18 @@ function remoteDesk(d) {
       ["最近心跳", time(d.heartbeat_at)],
       ["业务健康", labels[d.health]],
     ]),
-    node(
+    inspectOnly(d)?node("p","guide",inspectionHint(d)):node(
       "p",
       "guide",
       "新建计划可预约维护、限定诊断范围和交付文档。快捷诊断会话从提交起 15 分钟内有效。服务恢复仍需独立审批。",
     ),
     inspectionReady(d) && !current && row(button(personalFactor.enabled?"申请受控巡检":"绑定巡检动态码",()=>requestInspection(d),"primary")),
     remoteReady(d) && !current && row(button("申请巡检",()=>requestPlan(d,true),"primary"),button("新建计划",()=>requestPlan(d))),
-    operationEntries(d,current),
+    !inspectOnly(d) && operationEntries(d,current),
     node("strong", "sectionLabel", "审批授权与会话记录"),
   ];
   if (!records.length)
-    contents.push(node("p", "muted", "暂无会话。审批通过后，可在这里进入终端、查看报告文件和回放。"));
+    contents.push(node("p", "muted", "暂无会话。提交申请后可在这里跟踪审批、进入已授权会话并查看回放。"));
   for (const a of records) {
     contents.push(
       pair(
@@ -104,13 +104,13 @@ function remoteDesk(d) {
       ),
     );
   }
-  if (!current && !remoteReady(d))
+  if (!current && !remoteReady(d) && !inspectOnly(d))
     contents.push(node("p", "muted", "申请需要值班运维权限，设备已启用、在线，且采样新鲜、未降级。"));
   contents.push(
     sheetActions(
       refreshRecord("刷新", () => remoteDesk(device(d.device_id))),
-      button("主机权限",()=>hostPermissions(d)),
-      button("服务启停", () => remoteServices(d)),
+      !inspectOnly(d) && button("主机权限",()=>hostPermissions(d)),
+      !inspectOnly(d) && button("服务启停", () => remoteServices(d)),
       current
         ? button(
             current.state === "approved" ? "进入会话" : "查看申请",
@@ -263,7 +263,7 @@ function remoteOutput(e) {
   if (kind==="join" && v?.mfa==="totp") return "申请人动态码验证通过 · 只读巡检 · 截止 "+time(v.deadline);
   if (kind==="mfa_denied") return "身份验证未通过，未授予本次访问。";
   if (kind==="playback") return "查看已留存的操作记录。";
-  if (kind==="inspection_closed") return "已撤销巡检权限，后续进入、查询与续期均被拒绝。";
+  if (kind==="inspection_closed") return "巡检已撤权，不能重新进入、续期或读取新快照。历史记录按查看权限保留。";
   if (kind==="inspect") return [
     line("Agent", v.agent), line("快照", v.snapshot), line("心跳", time(v.heartbeat)),
     ...(v.tracked_alerts||[]).map(id=>line("关联告警",id)),

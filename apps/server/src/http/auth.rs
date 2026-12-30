@@ -100,20 +100,8 @@ pub(super) async fn password_ok(app: &App, saved: Option<String>, password: Stri
     .map_err(|_| Problem(503, "dependency_unavailable"))
 }
 
-pub(super) async fn login(
-    State(app): State<App>,
-    Extension(Trace(trace)): Extension<Trace>,
-    h: HeaderMap,
-    Json(c): Json<Credentials>,
-) -> Api<Response> {
-    if app.provider.is_some() {
-        return Err(Problem(403, "enterprise_required"));
-    }
-    check_origin(&app, &h)?;
-    if !valid_id(&c.org_id) || !valid_id(&c.user_id) || c.password.len() > 1024 {
-        return Err(Problem(401, "invalid_login"));
-    }
-    let subject = digest(&format!("{}:{}", c.org_id, c.user_id));
+pub(super) async fn password_limit(app: &App, org: &str, user: &str) -> Api<String> {
+    let subject = digest(&format!("{}:{}", org, user));
     sqlx::query("DELETE FROM ops.login_limits WHERE reset_at<=now()")
         .execute(&app.db)
         .await?;
@@ -127,6 +115,22 @@ pub(super) async fn login(
     if n > 6 {
         return Err(Problem(429, "too_many_attempts"));
     }
+    Ok(subject)
+}
+pub(super) async fn login(
+    State(app): State<App>,
+    Extension(Trace(trace)): Extension<Trace>,
+    h: HeaderMap,
+    Json(c): Json<Credentials>,
+) -> Api<Response> {
+    if app.provider.is_some() {
+        return Err(Problem(403, "enterprise_required"));
+    }
+    check_origin(&app, &h)?;
+    if !valid_id(&c.org_id) || !valid_id(&c.user_id) || c.password.len() > 1024 {
+        return Err(Problem(401, "invalid_login"));
+    }
+    let subject = password_limit(&app, &c.org_id, &c.user_id).await?;
     let phc: Option<String> = sqlx::query_scalar(
         "SELECT phc FROM ops.passwords JOIN ops.members USING(org_id,user_id)
         WHERE org_id=$1 AND user_id=$2 AND active",

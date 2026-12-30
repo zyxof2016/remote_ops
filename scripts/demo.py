@@ -268,7 +268,8 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
     for user, password in passwords.items():
         run(SERVER, "passwd", input=password, env=dict(env, OPS_USER_ID=user))
     # A clock adjustment during VM startup can temporarily put valid_from in the future.
-    roles_created_at = time.time()
+    roles_created_at = float(run("psql","-X","-h",root,"-U","ops","-d","postgres","-qAtc",
+        "SELECT extract(epoch FROM max(valid_from)) FROM ops.role_bindings",capture_output=True).stdout)
     service = local_service(stack)
     endpoint = "http://127.0.0.1:" + str(service.server_port)
     mqtt_port, http_port = port(), port()
@@ -472,8 +473,9 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
             show_console(agent)
         return
     if os.getenv("OPS_TEST_MFA"):
-        from test_mfa_api import exercise
+        from test_mfa_api import exercise, recovery_drill
         exercise(manager)
+        recovery_drill(root,env,SERVER)
     manager.accounts(path, register)
     broker = manager.rotation(path, register, mqtt, broker, identity, start, stop, BIN, ready)
     if platforms:

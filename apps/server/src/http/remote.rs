@@ -165,7 +165,7 @@ pub(super) async fn access(tx: &mut Tx, u: &User, key: &str) -> Api<Value> {
 // duplicate an incident's timeline. Preserve legacy field stop sessions.
 pub(super) async fn events(tx: &mut Tx, u: &User, a: Value) -> Api<Json<Value>> {
     let rows:Vec<Value>=sqlx::query_scalar("WITH log AS (
-      SELECT at,actor_id,action,details,audit_ref FROM ops.audit_log
+      SELECT at,actor_id,action,details,audit_ref,coalesce((details->>'event_no')::bigint,0) AS ordinal FROM ops.audit_log
       WHERE org_id=$1 AND device_id=$2 AND details->>'approval_id'=$3
       AND action IN ('request_approval','review','revoke_approval','remote_event','remote_export','work_event')
     ), linked AS (
@@ -175,13 +175,14 @@ pub(super) async fn events(tx: &mut Tx, u: &User, a: Value) -> Api<Json<Value>> 
       SELECT jsonb_array_elements_text(details#>'{result,tracked_alerts}') FROM log
       WHERE action='work_event' AND details->>'kind' IN ('inspect','accept')
     ), timeline AS (
-      SELECT at,actor_id,action,details,audit_ref::text AS ref,0::bigint AS seq FROM log
+      SELECT at,actor_id,action,details,audit_ref::text AS ref,0::bigint AS seq,ordinal,
+        max(at) OVER(ORDER BY ordinal,at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sort_at FROM log
       UNION ALL
-      SELECT e.at,e.actor_id,e.kind,e.details||jsonb_build_object('incident_id',i.incident_id),i.incident_id::text,e.version::bigint
+      SELECT e.at,e.actor_id,e.kind,e.details||jsonb_build_object('incident_id',i.incident_id),i.incident_id::text,e.version::bigint,0::bigint,e.at
       FROM linked l JOIN ops.incidents i ON i.org_id=$1 AND i.alert_id=l.alert_id
       JOIN ops.incident_events e USING(org_id,incident_id)
     ) SELECT jsonb_build_object('at',at,'actor',actor_id,'action',action,'details',details)
-      FROM timeline ORDER BY at,seq,ref")
+      FROM timeline ORDER BY sort_at,seq,ordinal,ref")
     .bind(&u.org).bind(device_id(&a["targets"][0])?).bind(a["approval_id"].as_str()).fetch_all(&mut **tx).await?;
     Ok(Json(json!({"session":a,"events":rows})))
 }

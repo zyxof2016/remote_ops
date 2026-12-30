@@ -256,7 +256,7 @@ const show = (msg = "", error = false) => {
 };
 function clearSession() {
   personalFactor=null;
-  stopStation(false);workRooms=null;focusAsset="";$("opsSummary").replaceChildren();
+  stopStation(false);workRooms=null;accessData=null;focusAsset="";$("opsSummary").replaceChildren();
   clearTimeout(timer);
   generation++;
   csrf = "";
@@ -654,6 +654,7 @@ function render() {
   if (view === "bindings") actions.append(button("申请授权", grant, "primary", "plus"));
   if (view === "windows" && targets().length)
     actions.append(button("申请维护", () => maintenance(), "primary", "plus"));
+  accessButtons(actions);
   adminButtons(actions);
   stageButtons(actions);
   if (view === "desk") {

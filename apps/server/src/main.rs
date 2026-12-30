@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
         matches!(
             command.as_str(),
             "serve"
-                | "serve-enterprise" | "device-edge"
+                | "serve-enterprise" | "device-edge" | "check-factors"
                 | "migrate"
                 | "partitions"
                 | "bootstrap"
@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
                 | "stage"
                 | "confirm" | "import-release" | "package" | "prepare" | "summarize" | "retention"
         ),
-        "usage: ops-server oidc-check|migrate|partitions|bootstrap|provision|route|passwd|stage|confirm|import-release|package|prepare|summarize|retention|serve|serve-enterprise"
+        "usage: ops-server check-factors|oidc-check|migrate|partitions|bootstrap|provision|route|passwd|stage|confirm|import-release|package|prepare|summarize|retention|serve|serve-enterprise"
     );
     let db = PgPoolOptions::new()
         .max_connections(12)
@@ -55,6 +55,10 @@ async fn main() -> Result<()> {
         let frozen: bool = sqlx::query_scalar("SELECT frozen FROM ops.ingest_lease")
             .fetch_one(&db)
             .await?;
+        if command == "check-factors" {
+            ensure!(frozen, "use an isolated restore");
+            return http::verify_restored_factors(&db).await;
+        }
         ensure!(!frozen, "restored database is in recovery isolation");
     }
     #[cfg(unix)]

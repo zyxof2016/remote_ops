@@ -44,3 +44,62 @@ def exercise(manager):
     assert stored.splitlines()[0].endswith("|t")
     assert secret.hex() not in stored and enroll["secret"] not in stored and '"' + code + '"' not in stored
     print("PASS TOTP contract, password recheck, binding isolation, session invalidation, replay rejection and throttling", flush=True)
+    import secrets
+    # Lost authenticator. The old login remains effective until the second
+    # independent decision. Only then may the factor change.
+    admin = manager.login("admin")
+    reviewer = manager.login("review")
+    api("/inspection-access", who=first, status=403)
+    assert all(x["status"]=="missing" for x in api("/inspection-access",who=admin)["backups"])
+    claim = dict(auth, proof=secrets.token_hex(32))
+    api("/auth/recovery",claim,who=None,origin="https://invalid.example",status=403)
+    proposed = api("/auth/recovery",claim,who=None,origin=manager.url)
+    key = base64.b32decode(proposed["secret"])
+    mac = hmac.new(key,(int(time.time())//30).to_bytes(8,"big"),hashlib.sha1).digest()
+    position = mac[-1]&15
+    otp = f"{(int.from_bytes(mac[position:position+4],'big') & 0x7fffffff)%1000000:06d}"
+    api("/auth/recovery",dict(claim,code=otp,proof=secrets.token_hex(32)),who=None,status=403)
+    case = api("/auth/recovery",dict(claim,code=otp),who=None)
+    route = "/approvals/"+case["approval_id"]
+    approve = {"decision":"approve","reason":"confirmed locally"}
+    api(route+"/decision",approve,who=reviewer,etag=1,status=422)
+    approve["identity_verified"]=True
+    a=api(route+"/decision",approve,who=reviewer,etag=1)
+    assert a["state"]=="pending" and a["first_review"]["reviewer"]=="review"
+    api(route+"/decision",approve,who=reviewer,etag=2,status=403)
+    api("/me",who=first)
+    final=api(route+"/decision",approve,who=admin,etag=2)
+    assert final["consumed"] and final["state"]=="approved"
+    api("/me",who=first,status=401)
+    api("/auth/login",auth,who=None,status=401)
+    assert manager.run("psql","-X","-h",manager.root,"-U","ops","-d","postgres","-qAtc",
+                       "SELECT count(*) FROM ops.console_rebind",capture_output=True).stdout.strip()=="0"
+    print("PASS independent recovery checks, prior session invalidation and no password-only fallback",flush=True)
+
+
+def recovery_drill(root, env, server):
+    """Disposable recipients, factor and source database. No external delivery."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+    assert root.name.startswith("ops-demo-")
+    scripts=Path(__file__).resolve().parent
+    stage=dict(env,OPS_RESTORE_DATABASE_URL=env["DATABASE_URL"])
+
+    def call(script,*args):
+        return subprocess.run([sys.executable,"-B",scripts/script,*args],env=stage,check=True,
+                              text=True,stdout=subprocess.PIPE).stdout
+
+    for name in ["db","key"]:
+        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+                        "-subj","/CN=isolated-"+name,"-keyout",root/(name+".key"),"-out",root/(name+".crt")],
+                       check=True,stderr=subprocess.DEVNULL)
+    source=root/"dump"
+    out=root/"cms"
+    digest=json.loads(call("database.py","backup",source))["sha256"]
+    call("backup_seal.py","seal",source,out,root/"totp.key",root/"db.crt",root/"key.crt")
+    result=json.loads(call("backup_seal.py","drill",out,root/"db.key",root/"key.key",server))
+    assert result["frozen"] and result["sha256"]==digest and result["counts"]["console_totp"]==1
+    call("backup_seal.py","confirm-drill",digest)
+    print("PASS encrypted database, separate MFA custodian, frozen restore, factor verification and receipt")

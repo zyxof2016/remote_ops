@@ -44,3 +44,14 @@ jobs:
           path: candidates/
           if-no-files-found: error
           retention-days: 7
+  windows-native:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check installer on Windows PowerShell without installing a service
+        shell: powershell
+        run: ./scripts/windows-preflight.ps1
+      - run: cargo test --locked -p ops-agent -p ops-agent-core -p ops-enroll -p terminal-profile --all-features

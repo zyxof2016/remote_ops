@@ -45,7 +45,7 @@ impl Key {
         Ok(Some(Arc::new(Self(aead::LessSafeKey::new(key)))))
     }
     pub(super) async fn preflight(&self, db: &PgPool) -> anyhow::Result<()> {
-        sqlx::query("SELECT valid_until FROM ops.console_inspectors LIMIT 0")
+        sqlx::query("SELECT valid_until,confirmed_step,completed_at FROM ops.console_inspectors,ops.console_rebind,ops.console_backup_status LIMIT 0")
             .execute(db)
             .await?;
         let row:Option<(String,String,Vec<u8>)>=sqlx::query_as("SELECT org_id::text,user_id::text,sealed FROM ops.console_totp WHERE enabled_at IS NOT NULL LIMIT 1").fetch_optional(db).await?;
@@ -55,6 +55,30 @@ impl Key {
                 "TOTP key does not match the enrolled factors"
             );
         }
+        Ok(())
+    }
+    pub(super) async fn verify_all(&self, db: &PgPool) -> anyhow::Result<()> {
+        let mut last = (String::new(), String::new());
+        let mut n = 0;
+        loop {
+            let rows:Vec<(String,String,Vec<u8>)>=sqlx::query_as("SELECT org_id::text,user_id::text,sealed FROM ops.console_totp
+                WHERE enabled_at IS NOT NULL AND (org_id::text,user_id::text)>($1,$2) ORDER BY org_id::text,user_id::text LIMIT 256")
+                .bind(&last.0).bind(&last.1).fetch_all(db).await?;
+            if rows.is_empty() {
+                break;
+            }
+            for (o, u, mut sealed) in rows {
+                ensure!(
+                    self.open(&format!("{o}:{u}"), &mut sealed)
+                        .is_ok_and(|s| s.len() == 20),
+                    "restored key mismatch"
+                );
+                last = (o, u);
+                n += 1;
+            }
+        }
+        ensure!(n > 0, "no active bindings to verify");
+        eprintln!("verified {n} restored factors");
         Ok(())
     }
     fn seal(&self, who: &str, secret: &[u8]) -> Api<Vec<u8>> {
@@ -74,7 +98,7 @@ impl Key {
         out.extend(data);
         Ok(out)
     }
-    fn open<'a>(&self, who: &str, data: &'a mut [u8]) -> Api<&'a [u8]> {
+    pub(super) fn open<'a>(&self, who: &str, data: &'a mut [u8]) -> Api<&'a [u8]> {
         let (nonce, body) = data.split_at_mut_checked(12).ok_or_else(unavailable)?;
         self.0
             .open_in_place(
@@ -97,7 +121,7 @@ fn digits(secret: &[u8], step: i64) -> String {
     format!("{:06}", value % 1_000_000)
 }
 
-fn accepted_step(secret: &[u8], code: &str, now: i64, last: Option<i64>) -> Api<i64> {
+pub(super) fn accepted_step(secret: &[u8], code: &str, now: i64, last: Option<i64>) -> Api<i64> {
     let mut matched = None;
     for step in now / 30 - 1..=now / 30 + 1 {
         if matches_secret(code, &digits(secret, step)) {
@@ -186,6 +210,31 @@ pub(super) async fn status(
     ))
 }
 
+pub(super) fn draft(app: &App, org: &str, user: &str) -> Api<(Vec<u8>, Value)> {
+    let mut secret = [0; 20];
+    SystemRandom::new()
+        .fill(&mut secret)
+        .map_err(|_| unavailable())?;
+    let owner = format!("{org}:{user}");
+    let sealed = app
+        .totp
+        .as_ref()
+        .ok_or_else(unavailable)?
+        .seal(&owner, &secret)?;
+    let secret = BASE32_NOPAD.encode(&secret);
+    let issuer = format!("RemoteOps-{}", org);
+    let uri=format!("otpauth://totp/{issuer}:{}?secret={secret}&issuer={issuer}&digits=6&period=30&algorithm=SHA1",user);
+    let qr = qrcode::QrCode::new(uri.as_bytes()).map_err(|_| unavailable())?;
+    let bits: String = qr
+        .to_colors()
+        .iter()
+        .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
+        .collect();
+    Ok((
+        sealed,
+        json!({"secret":secret,"qr":bits,"width":qr.width()}),
+    ))
+}
 pub(super) async fn change(
     State(app): State<App>,
     Extension(u): Extension<User>,
@@ -207,16 +256,7 @@ pub(super) async fn change(
     let mut tx = begin(&app, &u).await?;
     let result = match body {
         Change::Begin { .. } => {
-            let mut secret = [0; 20];
-            SystemRandom::new()
-                .fill(&mut secret)
-                .map_err(|_| unavailable())?;
-            let owner = format!("{}:{}", u.org, u.user);
-            let sealed = app
-                .totp
-                .as_ref()
-                .ok_or_else(unavailable)?
-                .seal(&owner, &secret)?;
+            let (sealed, display) = draft(&app, &u.org, &u.user)?;
             let n=sqlx::query("INSERT INTO ops.console_totp AS f(org_id,user_id,sealed,pending_login,pending_until)
                VALUES($1,$2,$3,$4,clock_timestamp()+interval '5 minutes')
                ON CONFLICT(org_id,user_id) DO UPDATE SET sealed=$3,pending_login=$4,pending_until=excluded.pending_until
@@ -225,17 +265,8 @@ pub(super) async fn change(
             if n.rows_affected() != 1 {
                 return Err(Problem(409, "mfa_bound"));
             }
-            let secret = BASE32_NOPAD.encode(&secret);
-            let issuer = format!("RemoteOps-{}", u.org);
-            let uri=format!("otpauth://totp/{issuer}:{}?secret={secret}&issuer={issuer}&digits=6&period=30&algorithm=SHA1",u.user);
-            let qr = qrcode::QrCode::new(uri.as_bytes()).map_err(|_| unavailable())?;
-            let bits: String = qr
-                .to_colors()
-                .iter()
-                .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
-                .collect();
             audit(&mut tx, &u, None, "mfa_begin", json!({})).await?;
-            json!({"secret":secret,"qr":bits,"width":qr.width()})
+            display
         }
         Change::Confirm { code } => {
             consume(&mut tx, &app, &u.org, &u.user, &code, Some(session)).await?;
@@ -262,6 +293,7 @@ pub(super) async fn change(
                 .bind(&u.user)
                 .execute(&mut *tx)
                 .await?;
+            access::close(&mut tx, &u, &u.user, None, "已解除个人验证器").await?;
             audit(&mut tx, &u, None, "mfa_disabled", json!({})).await?;
             json!({"enabled":false})
         }

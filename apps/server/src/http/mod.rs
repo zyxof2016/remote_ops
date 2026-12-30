@@ -1,3 +1,4 @@
+mod access;
 mod accounts;
 mod approvals;
 mod auth;
@@ -127,6 +128,7 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         "/workbench/exchange"
             | "/teleport/audit"
             | "/auth/login"
+            | "/auth/recovery"
             | "/auth/activate"
             | "/enrollment/redeem"
             | "/enrollment/recover"
@@ -287,6 +289,8 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
     let routes = Router::new()
         .route("/auth/oidc/start", get(oidc::start))
         .route("/auth/oidc/callback", get(oidc::callback))
+        .route("/auth/recovery", post(access::recovery))
+        .route("/inspection-access", get(access::list).post(access::remove))
         .route("/auth/login", post(auth::login))
         .route("/auth/activate", post(accounts::activate))
         .route("/auth/mfa", get(mfa::status).post(mfa::change))
@@ -440,6 +444,8 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
                         "\n",
                         include_str!("mfa.js"),
                         "\n",
+                        include_str!("access.js"),
+                        "\n",
                         include_str!("console.js")
                     ),
                 )
@@ -453,3 +459,10 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
         .with_state(app))
 }
 pub(crate) use auth::passwd;
+
+pub(crate) async fn verify_restored_factors(db: &PgPool) -> anyhow::Result<()> {
+    mfa::Key::load()?
+        .ok_or_else(|| anyhow::anyhow!("protected key file required"))?
+        .verify_all(db)
+        .await
+}

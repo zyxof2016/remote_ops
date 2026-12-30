@@ -564,6 +564,120 @@ paths:
                 additionalProperties: false
         default:
           $ref: '#/components/responses/ConsoleError'
+  /auth/recovery:
+    post:
+      security: []
+      operationId: proposeNewFactor
+      summary: 本人登记新验证器并验证新动态码，生成双人复核申请
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [org_id, user_id, password, proof]
+              properties:
+                org_id: {$ref: '#/components/schemas/Id'}
+                user_id: {$ref: '#/components/schemas/Id'}
+                password: {type: string, maxLength: 1024, writeOnly: true}
+                proof: {type: string, pattern: '^[0-9a-fA-F]{64}$', writeOnly: true}
+                code: {type: string, pattern: '^[0-9]{6}$', writeOnly: true}
+      responses:
+        '200':
+          description: 未传动态码时返回五分钟内待验证的密钥，确认后仅返回申请标识
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [secret, qr, width]
+                  properties:
+                    secret: {type: string, pattern: '^[A-Z2-7]{32}$'}
+                    qr: {type: string, pattern: '^[01]+$'}
+                    width: {type: integer}
+                - type: object
+                  additionalProperties: false
+                  required: [approval_id, ticket, redeem_by]
+                  properties:
+                    approval_id: {$ref: '#/components/schemas/Id'}
+                    ticket: {type: string}
+                    redeem_by: {type: string, format: date-time}
+        default:
+          $ref: '#/components/responses/ConsoleError'
+  /inspection-access:
+    get:
+      operationId: inspectionEligibility
+      summary: 安全管理员查询部署级申请资格及备份告警
+      responses:
+        '200':
+          description: 申请资格与备份核验状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, backups]
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [user_id, device_id, deployment_id, valid_until, current, bound, eligible]
+                      properties:
+                        user_id: {$ref: '#/components/schemas/Id'}
+                        device_id: {$ref: '#/components/schemas/Id'}
+                        deployment_id: {$ref: '#/components/schemas/Id'}
+                        valid_until: {type: string, format: date-time}
+                        current: {type: boolean}
+                        bound: {type: boolean}
+                        eligible: {type: boolean}
+                  backups:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [kind, completed_at, status]
+                      properties:
+                        kind: {enum: [database, sealed, drill]}
+                        completed_at: {type: [string, 'null'], format: date-time}
+                        status: {enum: [missing, stale, ok]}
+        default:
+          $ref: '#/components/responses/ConsoleError'
+    post:
+      operationId: removeInspectionEligibility
+      summary: 撤销精确匹配的巡检资格，清除相关授权与活动会话
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, device_id, deployment_id, valid_until, reason]
+              properties:
+                user_id: {$ref: '#/components/schemas/Id'}
+                device_id: {$ref: '#/components/schemas/Id'}
+                deployment_id: {$ref: '#/components/schemas/Id'}
+                valid_until: {type: string, format: date-time}
+                reason: {type: string, minLength: 1, maxLength: 512}
+      responses:
+        '200':
+          description: 撤销成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: {const: true}
+        default:
+          $ref: '#/components/responses/ConsoleError'
   /auth/mfa:
     get:
       operationId: personalMfa
@@ -2206,7 +2320,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Decision'
+              $ref: '#/components/schemas/ApprovalDecision'
       parameters:
       - $ref: '#/components/parameters/id'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -5412,6 +5526,14 @@ components:
           type: string
           minLength: 1
           maxLength: 512
+    ApprovalDecision:
+      type: object
+      additionalProperties: false
+      required: [decision, reason]
+      properties:
+        decision: {enum: [approve, deny]}
+        reason: {type: string, minLength: 1, maxLength: 512}
+        identity_verified: {type: boolean, description: 仅用于更换验证器的独立身份核验}
     Decision:
       type: object
       additionalProperties: false
@@ -6334,6 +6456,7 @@ components:
           - maintenance_window
           - remediation
           - remote_session
+          - inspect_grant
           - rule_change
           - reconcile
           - schedule
@@ -6359,6 +6482,15 @@ components:
           type: object
           description: 按照 action 选取审批参数，批准后不得扩大范围
       oneOf:
+      - properties:
+          action: {const: inspect_grant}
+          targets: {minItems: 1, maxItems: 1}
+          parameters:
+            type: object
+            additionalProperties: false
+            required: [user_id]
+            properties:
+              user_id: {$ref: '#/components/schemas/Id'}
       - properties:
           action:
             const: restart_service
@@ -6833,6 +6965,26 @@ components:
           type: object
           description: 按照 action 选取审批参数，批准后不得扩大范围
       oneOf:
+      - properties:
+          action: {const: inspect_grant}
+          targets: {minItems: 1, maxItems: 1}
+          parameters:
+            type: object
+            additionalProperties: false
+            required: [user_id]
+            properties:
+              user_id: {$ref: '#/components/schemas/Id'}
+              previous: {type: [string, 'null'], format: date-time}
+      - properties:
+          action: {const: mfa_recovery}
+          targets: {maxItems: 0}
+          parameters:
+            type: object
+            additionalProperties: false
+            required: [user_id, dual_review]
+            properties:
+              user_id: {$ref: '#/components/schemas/Id'}
+              dual_review: {const: true}
       - properties:
           action:
             const: restart_service

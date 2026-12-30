@@ -63,11 +63,38 @@ pub(super) async fn audit(
     u: &User,
     device: Option<&str>,
     action: &str,
-    details: Value,
+    mut details: Value,
 ) -> Api<()> {
+    // Assignment shares the approval lock and transaction with the actual
+    // operation. Timestamps can tie or move backwards during clock correction.
+    if let (Some(dev), Some(key)) = (device, details["approval_id"].as_str()) {
+        if matches!(
+            action,
+            "request_approval"
+                | "review"
+                | "revoke_approval"
+                | "work_event"
+                | "remote_event"
+                | "remote_export"
+        ) {
+            let remote=sqlx::query("SELECT 1 FROM ops.approvals WHERE org_id=$1 AND approval_id=$2 AND action='remote_session' FOR UPDATE")
+                .bind(&u.org).bind(key).fetch_optional(&mut **tx).await?;
+            if remote.is_some() {
+                let ordinal:i64=sqlx::query_scalar("SELECT coalesce(max((details->>'event_no')::bigint),0)+1 FROM ops.audit_log
+                 WHERE org_id=$1 AND device_id=$2 AND details->>'approval_id'=$3 AND action IN ('request_approval','review','revoke_approval','work_event','remote_event','remote_export')")
+                 .bind(&u.org).bind(dev).bind(key).fetch_one(&mut **tx).await?;
+                details["event_no"] = json!(ordinal);
+            }
+        }
+    }
+    let outcome = if action == "work_event" && details["kind"] == "mfa_denied" {
+        "denied"
+    } else {
+        "ok"
+    };
     sqlx::query("INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,device_id,action,outcome,trace_id,details)
-        VALUES($1,gen_random_uuid()::text,$2,$3,$4,'ok',$5,$6)")
-        .bind(&u.org).bind(&u.user).bind(device).bind(action).bind(&u.trace).bind(details).execute(&mut **tx).await?;
+        VALUES($1,gen_random_uuid()::text,$2,$3,$4,$7,$5,$6)")
+        .bind(&u.org).bind(&u.user).bind(device).bind(action).bind(&u.trace).bind(details).bind(outcome).execute(&mut **tx).await?;
     Ok(())
 }
 pub(super) async fn create(

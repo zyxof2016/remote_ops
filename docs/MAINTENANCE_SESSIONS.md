@@ -212,3 +212,5 @@ python3 -IB /opt/remote-ops/receive_document.py \
 基础巡检最长 15 分钟，限 `inspection`，一名独立审批人。扩展巡检最长 5 分钟，增加概况、性能指标和探针状态，服务端强制两位不同审批人。两种都不能授权主机登录、服务启停、文件操作或报告导出。表单默认申请窗口为四小时，受候选人到期时间限制。首次进入起算操作时长，重新进入不延长。审批后若更换绑定、设备重新部署、资格失效，须重新核验。撤权不删除已经交付的快照。回放展示平台事件及当时结果，不含终端屏幕、用户密码、密钥或动态码。
 
 测试使用 `OPS_TEST_MFA=1 python3 scripts/demo.py --management-only --check-contracts` 和 `OPS_TEST_MFA=1 node scripts/test_console_flow.cjs`。后者需要 Playwright 及 Chromium。测试仅创建临时数据库、虚构账号及一次性验证器。
+
+从 0.3.1 起可在控制台管理[巡检资格与安全恢复](CONSOLE_ADMIN.md#031-巡检资格与安全恢复)。资格审批与巡检会话审批分别留痕。资格撤销不影响原独立角色和其他部署。历史回放只展示已保存的平台操作和快照。新事件的 details.event_no 是会话内序号，关联工单保留自身版本。

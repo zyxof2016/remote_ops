@@ -710,10 +710,7 @@ pub(super) async fn work(
                     };
                     if let Err(e) = verified {
                         if e.0 == 403 {
-                            sqlx::query("INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,device_id,action,outcome,trace_id,details)
-                                VALUES($1,gen_random_uuid()::text,$2,$3,'work_event','denied',$4,$5)")
-                                .bind(&u.org).bind(&u.user).bind(dev).bind(&u.trace)
-                                .bind(json!({"approval_id":key,"kind":"mfa_denied"})).execute(&mut *tx).await?;
+                            log(&mut tx, &u, &key, dev, "mfa_denied", Value::Null).await?;
                             tx.commit().await?;
                         }
                         return Err(e);
