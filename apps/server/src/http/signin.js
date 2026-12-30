@@ -2,6 +2,31 @@
 // short-lived proof remains in this page, never in a URL or browser storage.
 let signInProof = null, signInExpiry, signInGeneration = 0;
 const loginHint = "使用账号和密码登录，系统会自动匹配可用组织。";
+// Keep the credential form out of view for the entire session bootstrap,
+// including retries. Only clearSession() returns to the sign-in form.
+function showEntry(error = null) {
+  $("login").hidden = true;
+  $("entry").hidden = $("signin").hidden = false;
+  $("entry").toggleAttribute("data-busy", !error);
+  $("entryTitle").textContent = csrf
+    ? error ? "控制台加载失败" : "正在进入控制台"
+    : error ? "无法确认登录状态" : "正在确认登录状态";
+  $("entryHint").textContent = csrf
+    ? error ? "登录已成功，重试时无需再次验证。" : "正在加载账号权限和设备数据。"
+    : error ? "请检查网络连接后重试。" : "正在连接平台，请稍候。";
+  $("entryError").textContent = error?.message || "";
+  $("entryActions").hidden = !error;
+  $("entryExit").hidden = !csrf;
+  $("entryRetry").textContent = csrf ? "重试加载" : "重试连接";
+  if (error) $("entryRetry").focus();
+}
+async function enterConsole() {
+  showEntry();
+  resetLogin();
+  await loadRoute();
+}
+$("entryRetry").onclick = () => csrf ? enterConsole() : resume();
+
 function resetLogin(keepUser = false) {
   if (!$("signInAction")) return; // Enterprise login uses its own page.
   ++signInGeneration;
@@ -57,7 +82,7 @@ if ($("signInAction")) {
   $("login").onsubmit = async e => {
     e.preventDefault();
     const form = e.currentTarget, f = form.elements, btn = $("signInAction");
-    if (btn.disabled) return;
+    if (btn.disabled || form.hidden) return;
     const gen = signInGeneration;
     $("loginError").textContent = "";
     btn.disabled = $("loginOrg").disabled = $("backLogin").disabled = $("recoverFactor").disabled = $("activateUser").disabled = true;
@@ -112,9 +137,8 @@ if ($("signInAction")) {
       f.code.value = "";
       const result = await api("/auth/login/complete", {org_id, challenge, code});
       if (gen !== signInGeneration) return;
-      resetLogin();
       csrf = result.csrf;
-      await loadRoute();
+      await enterConsole();
     } catch (err) {
       if (gen !== signInGeneration) return;
       if (err.code === "login_expired" || !signInProof) resetLogin(true);

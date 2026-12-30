@@ -107,8 +107,42 @@ module.exports = async ({browser,errors,login,url,click,item,title,close,account
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await shot("05");
   await page.locator("#login [name=code]").fill(await next());
+  // Hold the first authenticated read until the intermediate UI is inspected.
+  // Neither a failed read nor retry may submit the one-time proof again.
+  const submissions=[];
+  page.on("request",r=>{
+    if (r.url().includes("/auth/login/")) submissions.push(new URL(r.url()).pathname);
+  });
+  let release;
+  const hold=new Promise(resolve=>{release=resolve;});
+  await page.route("**/api/v1/me",async route=>{
+    await hold;
+    await route.fulfill({status:503,json:{code:"unavailable"}});
+  },{times:1});
+  await page.evaluate(()=>{
+    window.credentialFlash=false;
+    window.watchForm=new MutationObserver(()=>{
+      if (document.querySelector("#loginCredentials").getClientRects().length) window.credentialFlash=true;
+    });
+    window.watchForm.observe(document.querySelector("#signin"),{attributes:true,subtree:true,attributeFilter:["hidden"]});
+  });
   await click(page,"验证并登录","#login");
+  try {
+    await page.locator("#entry[data-busy]").waitFor();
+    assert.ok(await page.locator("#login").isHidden());
+    assert.ok(await page.locator("#entryRetry").isHidden());
+    await shot("06");
+  } finally { release(); }
+  await page.locator("#entryRetry").waitFor();
+  assert.ok(await page.locator("#login").isHidden());
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await shot("07");
+  await click(page,"重试加载","#entry");
   await page.locator("#app").waitFor();
+  assert.equal(await page.evaluate(()=>{window.watchForm.disconnect();return window.credentialFlash;}),false);
+  assert.deepEqual(submissions,["/api/v1/auth/login/complete"]);
+  assert.ok(await page.locator("#entry").isHidden());
+  console.log("PASS slow bootstrap, retry after 503 without flashing credentials or repeating MFA");
   await page.setViewportSize({width:1280,height:820});
   console.log("PASS forced first enrollment before session, personal switch locked, organization-specific prompt and mobile layout");
   await page.goto(url+"#users");
@@ -127,9 +161,34 @@ module.exports = async ({browser,errors,login,url,click,item,title,close,account
   await item(observer,"code").fill(await replacement());
   await click(observer,"解除绑定并退出");
   await observer.locator("#signin").waitFor();
+  await observer.route("**/api/v1/workflow",r=>r.abort(),{times:1});
   await start(observer,"observer");
+  await observer.locator("#entryRetry").waitFor();
+  assert.ok(await observer.locator("#login").isHidden());
+  await click(observer,"重试加载","#entry");
   await observer.locator("#app").waitFor();
   assert.equal((await call(observer,"/auth/mfa")).body.enabled,false);
   assert.equal((await call(page,"/auth/mfa")).body.enabled,true);
   console.log("PASS policy relaxation preserves enrollment, individual opt-out verifies both factors and logs out");
+  await observer.route("**/api/v1/auth/session",r=>r.abort(),{times:1});
+  await observer.reload();
+  await observer.locator("#entryRetry").waitFor();
+  assert.ok(await observer.locator("#login").isHidden());
+  assert.ok(await observer.locator("#entryExit").isHidden());
+  await click(observer,"重试连接","#entry");
+  await observer.locator("#app").waitFor();
+  await observer.route("**/api/v1/me",r=>r.abort(),{times:1});
+  await observer.reload();
+  await click(observer,"退出登录","#entry");
+  await observer.locator("#loginCredentials").waitFor();
+  assert.equal((await call(observer,"/auth/session")).status,401);
+  await observer.route("**/api/v1/me",r=>r.abort(),{times:1});
+  await start(observer,"observer");
+  await observer.locator("#entryRetry").waitFor();
+  await observer.context().clearCookies();
+  await click(observer,"重试加载","#entry");
+  await observer.locator("#loginCredentials").waitFor();
+  assert.match(await observer.locator("#loginError").textContent(),/会话已结束/);
+  assert.ok(await observer.locator("#entry").isHidden());
+  console.log("PASS password-only retry, reconnect, logout from failure and expiry during retry");
 };

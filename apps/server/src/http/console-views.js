@@ -307,9 +307,12 @@ function clearSession() {
   $("loginError").textContent = "";
   $("app").inert = false;
   $("app").hidden = true;
-  $("signin").hidden = false;
+  $("entry").hidden = true;
+  $("entryError").textContent = "";
+  $("login").hidden = $("signin").hidden = false;
 }
 async function api(path, body, opts = {}) {
+  const session = csrf;
   const headers = {};
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -341,7 +344,7 @@ async function api(path, body, opts = {}) {
   const v = await r.json().catch(() => null);
   if (r.ok && v === null) throw new Error("服务器返回的数据不完整，请刷新重试。");
   if (!r.ok) {
-    if ((r.status === 401 || (r.status === 403 && path === "/me")) && !path.startsWith("/auth/login")) {
+    if (session && session === csrf && (r.status === 401 || (r.status === 403 && path === "/me")) && !path.startsWith("/auth/login")) {
       clearSession();
       $("loginError").textContent = "会话已结束，请重新登录。";
     }

@@ -925,6 +925,7 @@ async function refresh() {
   show();
   try {
     const [who,factor] = await Promise.all([api("/me"),api("/auth/mfa")]);
+    if (seq !== generation) return;
     const data = await Promise.all([
       all("/devices"),
       all("/device-groups"),
@@ -947,7 +948,7 @@ async function refresh() {
     $("reconnect").hidden = true;
     document.querySelector("nav").inert = false;
     $("results").hidden = false;
-    $("signin").hidden = true;
+    $("entry").hidden = $("signin").hidden = true;
     $("app").hidden = false;
     render();
     if (station && !taskFor(station.id)) stopStation(false);
@@ -964,9 +965,7 @@ async function refresh() {
   } catch (e) {
     if (seq === generation) {
       if (!me) {
-        $("signin").hidden = false;
-        $("loginError").textContent = e.message;
-        if (csrf) $("loginError").append(button("重试加载", refresh, "link"));
+        if (csrf) showEntry(e);
         return;
       }
       $("app").inert = false;
@@ -995,27 +994,39 @@ function auto() {
     timer = setTimeout(auto, 5000);
   else refresh();
 }
-$("logout").onclick = async () => {
+$("logout").onclick = $("entryExit").onclick = async () => {
+  if (!me) showEntry();
   try {
     await api("/auth/logout", {});
     history.replaceState(null, "", location.pathname);
     clearSession();
   } catch (e) {
-    show(e.message, true);
+    if (me) show(e.message, true);
+    else if (csrf) showEntry(e);
   }
 };
 async function resume() {
+  const seq = ++generation;
+  // Avoid flashing a loading card on fast first visits without a session.
+  const pending = setTimeout(() => { if (seq === generation) showEntry(); }, 200);
+  if (!$("entry").hidden) showEntry();
   try {
-    csrf = (await api("/auth/session")).csrf;
-    await loadRoute();
+    const session = await api("/auth/session");
+    if (seq !== generation) return;
+    csrf = session.csrf;
   } catch (e) {
-    clearSession();
-    if (e.message.startsWith("无法连接")) {
-      $("loginError").textContent = e.message;
-      $("loginError").append(button("重试连接", resume, "link"));
-    }
+    if (seq !== generation) return;
+    if (e.status === 401 || e.status === 403) clearSession();
+    else showEntry(e);
+    return;
+  } finally {
+    clearTimeout(pending);
   }
+  await enterConsole();
 }
 window.addEventListener("hashchange", () => { if (me) loadRoute(); });
-window.addEventListener("pagehide", clearSession);
+window.addEventListener("pagehide", () => {
+  clearSession();
+  $("signin").hidden = true;
+});
 window.addEventListener("pageshow", resume);
