@@ -138,6 +138,8 @@ async fn tick(db: &PgPool) -> Api<bool> {
                 }
             }
         }
+        sqlx::query("INSERT INTO ops.patrol_links SELECT org_id,$2,id FROM ops.patrol_issues WHERE org_id=$1 AND device_id=$3 AND ($2=last_run OR $2=verified_run) ON CONFLICT DO NOTHING")
+        .bind(&org).bind(&run).bind(&dev).execute(&mut *tx).await?;
         let done=sqlx::query("UPDATE ops.patrol_runs r SET finished=clock_timestamp() WHERE org_id=$1 AND id=$2
           AND NOT EXISTS(SELECT FROM ops.patrol_items i WHERE i.org_id=$1 AND i.run_id=$2 AND i.status='queued')")
           .bind(&org).bind(&run).execute(&mut *tx).await?;
@@ -172,7 +174,7 @@ pub(super) async fn finding(
     k: &str,
     version: i64,
     mode: &str,
-    note: &str,
+    recipient: Option<&str>,
 ) -> Api<String> {
     let row=sqlx::query("SELECT f.device_id::text,d.group_id::text,f.deployment,f.kind,f.version,f.owner::text,f.alert_id::text,r.template,
         a.recovered_at IS NOT NULL recovered,n.state incident,v.checked
@@ -210,8 +212,26 @@ pub(super) async fn finding(
         return Err(DENIED);
     }
     same(row.try_get("version")?, version)?;
+    if recipient.is_some() != (mode == "transfer") {
+        return Err(INVALID);
+    }
     let mut assigned = owner.clone();
     match mode {
+        "transfer" | "note" => {
+            if owner.is_none()
+                || incident.is_some()
+                || !(can_manage || can_handle && owner.as_ref() == Some(&u.user))
+            {
+                return Err(DENIED);
+            }
+            if let Some(target) = recipient {
+                if owner.as_deref() == Some(target) {
+                    return Err(INVALID);
+                }
+                duty::check_recipient(tx, &u.org, target, &dev).await?;
+                assigned = Some(target.to_string());
+            }
+        }
         "retire" => {
             if !can_manage {
                 return Err(DENIED);
@@ -261,22 +281,41 @@ pub(super) async fn finding(
             if !can_manage && owner.as_ref().is_some_and(|o| o != &u.user) {
                 return Err(DENIED);
             }
-            if checked.is_none_or(|t| Utc::now() - t > Duration::seconds(90))
-                || (alert.is_some() && !recovered)
-                || incident.as_ref().is_some_and(|v| v != "closed")
-            {
+            if incident.is_none() && owner.is_none() {
+                return Err(Problem(409, "patrol_unclaimed"));
+            }
+            if alert.is_some() && !recovered {
+                return Err(Problem(409, "patrol_alert_active"));
+            }
+            if incident.as_ref().is_some_and(|v| v != "closed") {
+                return Err(Problem(409, "patrol_incident_open"));
+            }
+            if checked.is_none_or(|t| Utc::now() - t > Duration::seconds(90)) {
                 return Err(Problem(409, "patrol_unverified"));
             }
             let live = inspect::snapshot(tx, &u.org, &dev, &dep, &cfg).await?;
             if live["checks"][&kind]["state"] != "normal" {
-                return Err(Problem(409, "patrol_unverified"));
+                return Err(Problem(
+                    409,
+                    if live["checks"][&kind]["state"] == "unknown" {
+                        "patrol_no_data"
+                    } else {
+                        "patrol_relapse"
+                    },
+                ));
             }
         }
         _ => return Err(STALE),
     }
-    let event = json!([{"actor":u.user,"mode":mode,"at":Utc::now(),"note":note,"run":(mode=="recheck").then_some(key)}]);
-    sqlx::query("UPDATE ops.patrol_issues SET updated=clock_timestamp(),version=version+1,owner=$3,
-      events=events||$4::jsonb,closed=CASE WHEN $5 THEN clock_timestamp() ELSE NULL END WHERE org_id=$1 AND id=$2")
-      .bind(&u.org).bind(k).bind(assigned).bind(event).bind(matches!(mode,"close"|"retire")).execute(&mut **tx).await?;
+    sqlx::query(
+        "UPDATE ops.patrol_issues SET updated=clock_timestamp(),version=version+1,owner=$3,
+      closed=CASE WHEN $4 THEN clock_timestamp() ELSE NULL END WHERE org_id=$1 AND id=$2",
+    )
+    .bind(&u.org)
+    .bind(k)
+    .bind(assigned)
+    .bind(matches!(mode, "close" | "retire"))
+    .execute(&mut **tx)
+    .await?;
     Ok(dev)
 }

@@ -36,7 +36,7 @@ function focusInspection(d) {
   $("opsSummary").scrollIntoView({block: "nearest"});
 }
 function guideLink(d) {
-  return personalFactor?.available && d?.deployment_id && button("巡检向导", () => focusInspection(d));
+  return personalFactor?.available && d?.deployment_id && button("受控巡检（需审批）", () => focusInspection(d));
 }
 function inspectionGuide(d, current) {
   const access = nomination(d);

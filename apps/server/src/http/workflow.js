@@ -171,7 +171,8 @@ function jobs() {
       "查看通知",
       () => noticeDetail(n),
     ]);
-  for (const d of devices.filter(needsAttention))
+  const grouped=new Set([...patrolOpen().filter(i=>!i.owner||i.owner===me.user_id),...stage.cases.filter(mine),...alerts.filter(notTaken)].map(i=>i.device_id));
+  for (const d of devices.filter(x=>needsAttention(x)&&!grouped.has(x.device_id)))
     items.push([
       "设备异常",
       d.name,
@@ -187,7 +188,12 @@ function jobs() {
       "设备详情",
       () => detail(d),
     ]);
-  return items;
+  const order=["活动告警","故障工单","漏巡提醒","巡视异常","独立审批","已批准","变更任务","设备异常","站内通知"];
+  if(dutyExpired())for(const x of dutyPending()){
+    const d=device(x.device_id);
+    if(dutyEligible(d))items.push(["漏巡提醒",d.name,d.asset_code,onDuty().due,"待补巡","补巡",()=>patrolForm([d])]);
+  }
+  return items.sort((a,b)=>order.indexOf(a[0])-order.indexOf(b[0]));
 }
 function workflowRows(add, matches) {
   if (view === "repairs") return repairRows(add,matches);
@@ -480,7 +486,7 @@ function requestFix(c) {
     ],
   );
 }
-function caseAction(c, action, label) {
+async function caseAction(c, action, label) {
   const parts = [
     facts([
       ["设备", device(c.device_id)?.name],
@@ -488,7 +494,11 @@ function caseAction(c, action, label) {
       ["处置方案", c.plan || "未提交"],
     ]),
   ];
-  if (action === "transfer") parts.push(field("接手人用户名", "recipient"));
+  if (action === "transfer"){
+    const users=(await dutyUsers(c.device_id,true)).filter(x=>x!==c.owner);
+    if(!users.length)throw Error("当前设备没有其他可接手的值班运维人员。");
+    parts.push(field("接手人用户名","recipient","",[["","选择已授权人员"],...users.map(x=>[x,x])]));
+  }
   if (action === "start")
     parts.push(
       node("p", "guide", "确认后占用本次审批。请按批准方案在现场处置，完成后回到工单提交实际结果。"),

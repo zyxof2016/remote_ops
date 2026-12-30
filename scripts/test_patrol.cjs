@@ -10,11 +10,11 @@ module.exports=async function({login,url,click,item,title,close,button}){
   const ready=async()=>{await p.locator("#sheet").waitFor({state:"hidden"});await p.locator("#app:not([inert])").waitFor();};
   await line("pump-01").waitFor();
   await p.locator("tbody [type=checkbox]").first().check();
-  await click(p,"立即巡视","#actions");
+  await click(p,"巡视已选（1）","#selectionDock");
   assert.equal(await p.locator(".patrolPick input:checked").count(),1);
   await close(p);
   await click(p,"选中筛选结果","#tools");
-  await click(p,"立即巡视","#actions");
+  await click(p,"巡视已选（2）","#selectionDock");
   assert.equal(await p.locator(".patrolPick input:checked").count(),2);
   await click(p,"开始巡视");
   await title(p,"巡视报告");

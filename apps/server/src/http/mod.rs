@@ -287,12 +287,12 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
               && scrape_token.is_some(), "enterprise mode requires an HTTPS origin, OIDC and a metrics token without OPS_SESSIONS");
     }
     sqlx::query(
-        "SELECT t.rules,p.schedule,r.finished,i.checked,f.verified_run FROM ops.patrol_templates t,
+        "SELECT t.rules,p.schedule,r.finished,i.checked,f.verified_run,s.due,l.issue_id FROM ops.patrol_shifts s,ops.patrol_links l, ops.patrol_templates t,
         ops.patrol_plans p,ops.patrol_runs r,ops.patrol_items i,ops.patrol_issues f LIMIT 0",
     )
     .execute(&db)
     .await
-    .map_err(|_| anyhow::anyhow!("apply console-patrol.sql and check runtime grants"))?;
+    .map_err(|_| anyhow::anyhow!("apply console-patrol.sql and console-duty.sql and check runtime grants"))?;
     let enrollment = enrollment::settings(&origin)?;
     let totp = mfa::Key::load()?;
     ensure!(
@@ -368,6 +368,7 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
         .route("/auth/session", get(auth::session))
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(me))
+        .route("/duty-board", get(patrol::duty::board))
         .route("/patrols", get(patrol::list).post(patrol::change))
         .route("/patrols/{id}", get(patrol::report))
         .route("/patrols/{id}/export", post(patrol::export))
@@ -524,6 +525,8 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
                         include_str!("organizations.js"),
                         "\n",
                         include_str!("patrol.js"),
+                        "\n",
+                        include_str!("duty.js"),
                         "\n",
                         include_str!("console.js")
                     ),

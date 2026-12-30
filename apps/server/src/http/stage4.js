@@ -4,6 +4,8 @@ let stage = {},
 const tiers = ["主值", "备班", "负责人"];
 const systems = ["linux_x86_64", "linux_arm64", "windows_x86_64"].map((k) => [k, labels[k]]);
 const canView = (k) =>
+  k === "duty" ? !!stage.board && (stage.board.shifts.length>0||me.roles.some(r=>["operator","patrol_operator"].includes(r))) :
+  k==="incidents" && me.roles.some(r=>["patrol_operator","patrol_manager"].includes(r)) ? true :
   k === "organizations" ? !!stage.directory :
   k === "routes"
     ? me.roles.includes("monitoring_admin")
@@ -27,7 +29,7 @@ async function loadStage(who) {
   const publish = who.grants.some((g) => g.role === "release_manager" && g.scope === "org");
   const catalog = publish || who.grants.some((g) => g.role === "approver" && g.scope === "org");
   const range = auditFilter || { from: iso(Date.now() - 86400000), to: iso(Date.now()) };
-  const [rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol] =
+  const [rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol,board] =
     await Promise.all([
       all("/alert-rules"),
       all("/duty-shifts"),
@@ -41,9 +43,9 @@ async function loadStage(who) {
       all("/incidents"),
       all("/remediation"),
       $("signInAction") ? api("/organizations") : null,
-      api("/patrols"),
+      api("/patrols"),api("/duty-board"),
     ]);
-  return { rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol };
+  return { rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol, board };
 }
 function stageButtons(bar) {
   if (view === "rules" && orgRole("monitoring_admin"))

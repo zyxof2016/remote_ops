@@ -19,7 +19,17 @@ function field(label, name, initial = "", choices = null, type = "text") {
   group.append(input);
   return group;
 }
-let afterSync = null;
+let afterSync = null, lastTrigger=null, sheetReturn=null;
+$("app").addEventListener("click",e=>{lastTrigger=e.target.closest("button,a");},true);
+$("sheet").addEventListener("close",()=>{
+  if($("sheet").open)return;
+  const el=sheetReturn;
+  sheetReturn=lastTrigger=null;
+  requestAnimationFrame(()=>{
+    if($("sheet").open||!me||$("app").inert||document.activeElement!==document.body)return;
+    (el?.isConnected?el:$("actions").querySelector("button"))?.focus({preventScroll:true});
+  });
+});
 // Only explicitly marked actions belong in the footer. Keep per-record actions
 // next to the record they affect, especially on multi-device pages.
 function sheetActions(...controls) {
@@ -28,6 +38,7 @@ function sheetActions(...controls) {
   return actions;
 }
 function sheet(title, contents, entries = [], symbol = view) {
+  if(!$("sheet").open&&!sheetReturn)sheetReturn=lastTrigger||document.activeElement;
   $("caption").textContent = title;
   $("caption").title = title;
   const body = node("div");
@@ -975,6 +986,7 @@ async function refresh() {
       document.querySelector("nav").inert = true;
       $("sheet").close();
       $("results").hidden = $("stats").hidden = true;
+      $("dutyPanel").hidden=$("selectionDock").hidden=true;
       $("requests").replaceChildren();
       $("journey").replaceChildren();
       if (afterSync) show("提交已成功，正在等候刷新结果。请勿重复提交。");

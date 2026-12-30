@@ -1,6 +1,5 @@
 """Dispatch exclusively from the disposable, loopback demo with its real local Agent."""
 import datetime
-import time
 
 
 def exercise(manager, dev):
@@ -59,7 +58,10 @@ def exercise(manager, dev):
         latest = api(path)
         if latest["link"] != "online":
             return -1
-        return time.time()-datetime.datetime.fromisoformat(latest["heartbeat_at"].replace("Z","+00:00")).timestamp()
+        # Compare with the service's clock, just like the report and recheck do.
+        def stamp(value):
+            return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return (stamp(send(path="/duty-board")["now"]) - stamp(latest["heartbeat_at"])).total_seconds()
     manager.wait(lambda: 16<=age()<=21, 80)
     due()
     manager.wait(lambda: scheduled() is not None, 15)

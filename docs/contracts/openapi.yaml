@@ -4650,11 +4650,70 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /duty-board:
+    get:
+      operationId: dutyBoard
+      summary: 本人交接班、当前巡视覆盖和今日进度，或查询指定对象
+      parameters:
+      - in: query
+        name: device
+        description: 查询本设备可选接手人，排除本人
+        schema: {type: string}
+      - in: query
+        name: purpose
+        schema: {type: string, enum: [incident, patrol]}
+      - in: query
+        name: shift
+        description: 配合 device 筛选对本班全部设备都有执行权限的接收人
+        schema: {type: string}
+      - in: query
+        name: run
+        description: 按报告查关联异常
+        schema: {type: string}
+      - in: query
+        name: issue
+        description: 按异常查当前检查项，仅读取已上报数据
+        schema: {type: string}
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                oneOf:
+                - required: [shifts, active, today, totals, now]
+                - required: [users]
+                - required: [links]
+                - required: [current]
+                properties:
+                  shifts: {type: array, items: {type: object}}
+                  active: {type: [object, 'null']}
+                  today: {type: array, items: {type: string}}
+                  totals: {type: object, required: [total, finished]}
+                  now: {type: string, format: date-time}
+                  users: {type: array, items: {type: string}}
+                  links: {type: array, items: {type: string}}
+                  current: {type: [object, 'null']}
+        default:
+          description: 失败详情
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /patrols:
     get:
       operationId: patrolDashboard
       summary: 当前可见设备的巡视概况与历史任务
       parameters:
+      - in: query
+        name: search
+        schema: {type: string, maxLength: 128}
+      - in: query
+        name: issue
+        description: 额外包含指定的可见历史工单
+        schema: {type: string}
       - in: query
         name: before
         description: 早于上一页最后一条的 stamp，单位为微秒
@@ -4910,8 +4969,56 @@ paths:
                     - recheck
                     - close
                     - retire
+                    - transfer
+                    - note
+                  recipient:
+                    description: 仅转派时必填
+                    $ref: '#/components/schemas/Id'
                   note:
                     type: string
+              - type: object
+                additionalProperties: false
+                required: [action, shift]
+                properties:
+                  action: {type: string, enum: [duty]}
+                  shift:
+                    oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required: [mode, minutes, devices]
+                      properties:
+                        mode: {type: string, enum: [start]}
+                        minutes: {type: integer, minimum: 1, maximum: 1440}
+                        devices:
+                          type: array
+                          minItems: 1
+                          maxItems: 1000
+                          uniqueItems: true
+                          items: {$ref: '#/components/schemas/Id'}
+                    - type: object
+                      additionalProperties: false
+                      required: [mode, id, version, note]
+                      properties:
+                        mode: {type: string, enum: [finish]}
+                        id: {$ref: '#/components/schemas/Id'}
+                        version: {type: integer, minimum: 1}
+                        note: {type: string, maxLength: 512}
+                        recipient: {type: [string, 'null']}
+                    - type: object
+                      additionalProperties: false
+                      required: [mode, id, version, minutes]
+                      properties:
+                        mode: {type: string, enum: [accept]}
+                        id: {$ref: '#/components/schemas/Id'}
+                        version: {type: integer, minimum: 1}
+                        minutes: {type: integer, minimum: 1, maximum: 1440}
+                    - type: object
+                      additionalProperties: false
+                      required: [mode, id, version]
+                      properties:
+                        mode: {type: string, enum: [withdraw, release]}
+                        id: {$ref: '#/components/schemas/Id'}
+                        version: {type: integer, minimum: 1}
   /patrols/{id}:
     get:
       operationId: patrolReport

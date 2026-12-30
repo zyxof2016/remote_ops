@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use sqlx::Row;
 use std::collections::BTreeSet;
+pub(crate) mod duty;
 mod inspect;
 mod worker;
 pub(crate) use worker::watch;
@@ -97,6 +98,9 @@ fn next(schedule: &str, now: DateTime<Utc>) -> Api<DateTime<Utc>> {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Edit {
+    Duty {
+        shift: duty::Shift,
+    },
     Template {
         name: String,
         rules: Rules,
@@ -129,6 +133,7 @@ pub(super) enum Edit {
         mode: String,
     },
     Finding {
+        recipient: Option<String>,
         id: String,
         version: i64,
         mode: String,
@@ -225,6 +230,10 @@ pub(super) async fn change(
     let mut log = json!({"id":key});
     let mut device = None;
     match e {
+        Edit::Duty { shift } => {
+            log = json!({"action":"duty","id":key,"shift":shift});
+            duty::change(&mut tx, &u, &key, shift).await?;
+        }
         Edit::Template {
             name,
             rules,
@@ -357,10 +366,21 @@ pub(super) async fn change(
             version,
             mode,
             note,
+            recipient,
         } => {
             check(label(&note, 512))?;
-            let dev = worker::finding(&mut tx, &u, &key, &id, version, &mode, &note).await?;
-            log = json!({"id":key,"action":mode,"issue":id,"note":note});
+            let dev = worker::finding(&mut tx, &u, &key, &id, version, &mode, recipient.as_deref())
+                .await?;
+            let evt = json!([{"actor":u.user,"mode":mode,"at":Utc::now(),"note":note,"recipient":recipient,"run":(mode=="recheck").then_some(&key)}]);
+            sqlx::query(
+                "UPDATE ops.patrol_issues SET events=events||$3::jsonb WHERE org_id=$1 AND id=$2",
+            )
+            .bind(&u.org)
+            .bind(&id)
+            .bind(evt)
+            .execute(&mut *tx)
+            .await?;
+            log = json!({"id":key,"action":mode,"issue":id,"note":note,"recipient":recipient});
             device = Some(dev);
         }
     }
@@ -384,6 +404,8 @@ async fn visible_run(tx: &mut Tx, u: &User, k: &str) -> Api<Value> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Page {
     before: Option<i64>,
+    search: Option<String>,
+    issue: Option<String>,
 }
 pub(super) async fn list(
     State(a): State<App>,
@@ -394,6 +416,8 @@ pub(super) async fn list(
         q.before
             .is_none_or(|stamp| (0..=253402300799000000).contains(&stamp)),
     )?;
+    let search = q.search.unwrap_or_default();
+    check(search.chars().count() <= 128)?;
     let mut conn = a.db.acquire().await?;
     let mut templates = defaults();
     templates.extend(sqlx::query_scalar::<_,Value>("SELECT to_jsonb(t)-'org_id' FROM ops.patrol_templates t WHERE org_id=$1 AND active AND (personal_owner IS NULL OR personal_owner=$2) ORDER BY name")
@@ -405,26 +429,28 @@ pub(super) async fn list(
     // item history to draw the latest page on every console refresh.
     let runs:Vec<Value>=sqlx::query_scalar("SELECT (to_jsonb(r)-'org_id') || jsonb_build_object(
       'total',c.total,'done',c.done,'errors',c.errors,'normal',c.normal,
-      'stamp',(extract(epoch from r.created)*1000000)::bigint)
+      'assets',c.assets,'stamp',(extract(epoch from r.created)*1000000)::bigint)
       FROM ops.patrol_runs r CROSS JOIN LATERAL (
-        SELECT count(*) total,count(i.checked) done,count(*) FILTER(WHERE i.status='failed') errors,
+        SELECT (array_agg(i.asset ORDER BY i.asset))[1:3] assets, bool_or(strpos(lower(concat_ws(' ',i.asset,d.name,d.device_id)),lower($4))>0) hit,
+           count(*) total,count(i.checked) done,count(*) FILTER(WHERE i.status='failed') errors,
           count(*) FILTER(WHERE i.status='normal') normal,
           bool_and(ops.allowed(i.org_id,$2,'read',d.group_id,i.device_id)) visible
         FROM ops.patrol_items i JOIN ops.devices d USING(org_id,device_id)
         WHERE i.org_id=r.org_id AND i.run_id=r.id
-      ) c WHERE r.org_id=$1 AND c.visible AND ($3::bigint IS NULL OR r.created<to_timestamp($3::double precision/1000000))
+      ) c WHERE r.org_id=$1 AND c.visible AND ($4='' OR c.hit OR strpos(lower(concat_ws(' ',r.id,r.plan_id,r.template->>'name',r.owner,r.source)),lower($4))>0) AND ($3::bigint IS NULL OR r.created<to_timestamp($3::double precision/1000000))
       ORDER BY r.created DESC,r.id LIMIT 51")
-      .bind(&u.org).bind(&u.user).bind(q.before).fetch_all(&mut *conn).await?;
+      .bind(&u.org).bind(&u.user).bind(q.before).bind(search).fetch_all(&mut *conn).await?;
     let issues:Vec<Value>=sqlx::query_scalar("SELECT (to_jsonb(f)-'org_id')||jsonb_build_object('name',r.template->>'name','check',i.result->'checks'->f.kind,
-       'incident',n.incident_id,'incident_state',n.state,'alert_recovered',a.recovered_at)
+       'verified_at',v.checked,'evidence',v.result->'checks'->f.kind,'incident',n.incident_id,'incident_state',n.state,'alert_recovered',a.recovered_at)
       FROM ops.patrol_issues f JOIN ops.devices d USING(org_id,device_id)
       JOIN ops.patrol_items i ON i.org_id=f.org_id AND i.device_id=f.device_id AND i.run_id=f.last_run
       JOIN ops.patrol_runs r ON r.org_id=f.org_id AND r.id=f.last_run
+      LEFT JOIN ops.patrol_items v ON v.org_id=f.org_id AND v.run_id=f.verified_run AND v.device_id=f.device_id
       LEFT JOIN ops.incidents n ON n.org_id=f.org_id AND n.alert_id=f.alert_id
       LEFT JOIN ops.alert_instances a ON a.org_id=f.org_id AND a.alert_id=f.alert_id
       WHERE f.org_id=$1 AND ops.allowed(f.org_id,$2,'read',d.group_id,f.device_id)
-        AND (f.closed IS NULL OR f.closed>now()-interval '30 days') ORDER BY f.closed IS NOT NULL,f.updated DESC")
-      .bind(&u.org).bind(&u.user).fetch_all(&mut *conn).await?;
+        AND (f.closed IS NULL OR f.closed>now()-interval '30 days' OR f.id=$3) ORDER BY f.closed IS NOT NULL,f.updated DESC")
+      .bind(&u.org).bind(&u.user).bind(q.issue).fetch_all(&mut *conn).await?;
     let latest:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('device_id',d.device_id,'run_id',i.run_id,'status',i.status,'checked',i.checked,'template',r.template->>'name')
       FROM ops.devices d CROSS JOIN LATERAL(SELECT run_id,status,checked FROM ops.patrol_items p
         WHERE p.org_id=d.org_id AND p.device_id=d.device_id AND checked IS NOT NULL ORDER BY checked DESC LIMIT 1)i

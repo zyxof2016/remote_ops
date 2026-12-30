@@ -50,7 +50,8 @@ for (const logo of document.querySelectorAll(".logo")) {
   logo.append(mark, "Remote Ops");
 }
 const titles = {
-  desk: "工作台",
+  desk: "值班工作台",
+  duty:"交接班",
   inbox: "站内通知",
   remote: "远程运维",
   devices: "设备台账",
@@ -296,7 +297,7 @@ function clearSession() {
   document.title = "管理控制台 · Remote Ops";
   $("edit").onsubmit = null;
   for (const k of [
-    "journey",
+    "dutyPanel", "selectionDock", "journey",
     "requests",
     "fields",
     "reconnect",
@@ -558,7 +559,7 @@ function markFilters() {
     .querySelectorAll("button")
     .forEach((b, i) => {
       const id =
-        view === "patrol" ? ["","normal","problem","waiting"] : view === "devices" ? ["", "attention", null, null][i] : ["", "running", "paused", "completed"][i];
+        view === "patrol" ? ["","normal","problem","waiting"][i] : view === "devices" ? ["", "attention", null, null][i] : ["", "running", "paused", "completed"][i];
       b.setAttribute("aria-pressed", String(!!id && status === id && !group && !query));
     });
 }
@@ -622,6 +623,7 @@ function render() {
     section = "";
     const b = button(label, () => change(key), "", key);
     const number = {
+      duty:incoming().length,
       findings: stage.patrol.issues.filter(i=>!i.closed).length,
       inbox: stage.flow.inbox.filter(inboxUnread).length,
       alerts: alerts.filter(notTaken).length,
@@ -638,7 +640,8 @@ function render() {
   $("avatar").textContent = me.user_id[0].toUpperCase();
   $("org").textContent = me.org_id;
   $("subtitle").textContent = {
-    desk: "按当前账号的权限汇总告警、工单、审批和变更任务",
+    desk: "先处理紧急事项，再核对本班巡视与未结工单。",
+    duty:"仅本人交接记录，保留最近 30 条。签收不改变权限和已批准的排班。",
     remote: "选择设备，按步骤完成只读巡检。维护和故障处置单独申请。",
     inbox: "最近 200 条站内通知，未读优先。阅读消息不会接手告警",
     patrol: "选取设备，按模板检查已上报的数据。不会对设备下发操作。",
@@ -686,11 +689,14 @@ function render() {
   adminButtons(actions);
   stageButtons(actions);
   organizationButtons(actions);
+  dutyHome();
   patrolButtons(actions);
+  if(view==="remote"&&device(focusAsset)&&runnable(device(focusAsset)))actions.append(button("日常巡视",()=>patrolForm([device(focusAsset)]),""));
+  if(view==="duty"&&!onDuty()&&devices.some(dutyEligible)&&incoming().length)actions.append(button("独立接班",()=>dutyStart(),""));
   if (view === "desk") {
     actions.append(button("设备台账", () => change("devices"), "", "devices"));
     if (groupChoices().length) actions.append(button("登记设备", register, "primary", "plus"));
-    if (!$("journey").children.length) {
+    if (!$("journey").children.length&&!devices.length) {
       const n = devices.filter((d) => d.link === "online").length;
       $("journey").append(
         pair(
@@ -713,11 +719,13 @@ function render() {
     search = node("label", "search"),
     input = node("input");
   input.type = "search";
-  input.placeholder = view === "devices" ? "搜索设备、资产、位置或标签" : "搜索" + titles[view];
+  if(view==="reports")input.maxLength=128;
+  input.placeholder = view==="reports"?"搜索设备、资产编号、巡视编号或模板":view === "devices" ? "搜索设备、资产、位置或标签" : "搜索" + titles[view];
   input.setAttribute("aria-label", input.placeholder);
   input.value = query;
   input.oninput = () => {
     query = input.value;
+    if(view==="reports")queueReportSearch();
     page = 0;
     draw();
   };
@@ -769,7 +777,8 @@ function draw() {
   let columns = [];
   const add = (...cells) => rows.push(cells);
   const matches = (...fields) => fields.join(" ").toLowerCase().includes(query.trim().toLowerCase());
-  if (patrolViews.includes(view)) columns=patrolRows(add,matches);
+  if(view==="duty")columns=dutyRows(add,matches);
+  else if (patrolViews.includes(view)) columns=patrolRows(add,matches);
   else if (["desk", "inbox", "incidents", "tasks", "probes", "routes", "repairs"].includes(view))
     columns = workflowRows(add, matches);
   else if (view === "organizations") columns = organizationRows(add, matches);
@@ -828,9 +837,9 @@ function draw() {
         badge(d.health),
         row(
           !setup && monitorLink(d),
-          runnable(d) && button("巡视",()=>patrolForm([d])),
+          runnable(d) && devicePatrol(d),
           remoteShortcut(d),
-          (remoteAccess(d) || can("monitoring_admin",d)) && guideLink(d),
+          !remoteAccess(d) && can("monitoring_admin",d) && guideLink(d),
           button(setup ? "继续接入" : "详情", () => detail(d)),
         ),
       );
@@ -964,9 +973,14 @@ function draw() {
       td.append(v ?? "—");
       tr.append(td);
     });
+    if(view==="devices"||view==="patrol"){
+      const title=tr.cells[0].textContent;
+      for(const b of tr.querySelectorAll("button"))b.setAttribute("aria-description",title);
+    }
     body.append(tr);
   }
   $("empty").hidden = rows.length > 0;
+  if(view==="reports"&&query&&reportBusy)$("empty").hidden=true;
   const filtered = !!(query || group || status || approvalSource || selectedResult);
   const empty = $("empty");
   empty.replaceChildren(

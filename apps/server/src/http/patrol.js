@@ -4,17 +4,17 @@ Object.assign(paths,{patrol:"M4 4h16v17H4z M8 2v4h8V2 M8 13l3 3 5-6",plans:paths
 Object.assign(messages,{
   invalid_patrol:"请检查巡视范围、模板和执行时间，单批最多 1000 台。",
   patrol_changed:"计划、模板或设备部署已变化，请刷新核对。",
-  patrol_unverified:"需要 90 秒内的新复查证据，关联告警须恢复且故障工单须结单。"
+  patrol_unverified:"复查已失效，请重新核验。"
 });
 Object.assign(labels,{patrol_change:"巡视操作",patrol_schedule:"定时巡视",patrol_export:"巡视报告导出",patrol_complete:"巡视完成"});
 const patrolChecks={heartbeat:"心跳",cpu:"CPU",memory:"内存",services:"服务探针",agent:"Agent",quality:"数据质量",alerts:"活动告警"};
 const patrolNames={normal:"正常",warning:"警告",abnormal:"异常",unknown:"待核实",failed:"失败",queued:"排队中",none:"未巡视"};
 const patrolSources={manual:"立即巡视",scheduled:"定时巡视",manual_plan:"计划手动执行",repeat:"再次巡视",recheck:"异常复查"};
-const findingActions={retire:"归档原部署",claim:"接手建单",recheck:"复查",close:"确认恢复"};
+const findingActions={transfer:"转派",note:"补充进展",retire:"归档原部署",claim:"接手建单",recheck:"复查",close:"确认恢复"};
 const patrolFilters=[["normal","正常"],["problem","警告或异常"],["waiting","待核实或未完成"]];
 const patrolChosen=new Set();
 let olderPatrols=[],reportPoll=0;
-function clearPatrol(){patrolChosen.clear();olderPatrols=[];clearTimeout(reportPoll);}
+function clearPatrol(){resetReports();patrolChosen.clear();olderPatrols=[];clearTimeout(reportPoll);}
 const patrolData=()=>stage.patrol;
 const patrolManager=d=>can("monitoring_admin",d)||can("patrol_manager",d);
 const patrolAdmin=()=>orgRole("monitoring_admin")||orgRole("patrol_manager");
@@ -48,14 +48,23 @@ function patrolScope(){
 }
 function patrolButtons(bar){
   const p=patrolData(),guide=$("journey"),canRun=devices.some(runnable),canPlan=devices.some(planDevice);
-  if(view!=="reports")olderPatrols=[];
+  $("selectionDock").hidden=true;
+  if(view!=="reports")resetReports();
+  if(view==="plans"&&!canPlan)guide.append(pair("当前仅可查看计划","创建或调整计划请联系巡视管理员。"),button("前往日常巡视",()=>change("patrol")));
+  if(view==="templates"&&!canTemplate())guide.append(pair(canRun?"可使用以下模板":"当前仅可查看模板","编辑模板请联系巡视管理员。"));
   const allowed=new Set(devices.filter(runnable).map(d=>d.device_id));
   for(const k of patrolChosen)if(!allowed.has(k))patrolChosen.delete(k);
+  if(view==="desk"&&canRun)bar.append(button("日常巡视",()=>change("patrol"),"","patrol"));
+  if(view==="desk"&&devices.some(d=>remoteAccess(d)||can("monitoring_admin",d)))
+    bar.append(button("受控巡检与运维",()=>change("remote"),"","remote"));
   if(view==="desk")bar.append(button("巡视待办 · "+patrolOpen().length,()=>change("findings","open"),"","patrol"));
   if(view==="devices"&&canRun)bar.append(button("批量巡视",()=>patrolForm(patrolScope().filter(runnable)),"","patrol"));
   if(view==="patrol"){
-    if(canPlan)bar.append(button("新建计划",()=>patrolForm(patrolScope().filter(planDevice),true),""));
-    if(canRun)bar.append(button("立即巡视",()=>patrolForm(patrolChosen.size?[...patrolChosen].map(device):patrolScope().filter(runnable)),"primary","patrol"));
+    if(canPlan)bar.append(button("按筛选新建计划",()=>patrolForm(patrolScope().filter(planDevice),true),""));
+    if(canRun){
+      const b=button("巡视筛选结果",()=>patrolForm(patrolScope().filter(runnable)),"primary","patrol");
+      b.id="runFilter";bar.append(b);
+    }
     const active=p.runs.find(r=>!r.finished),last=p.runs[0];
     guide.append(pair(active?"执行中 · "+active.done+" / "+active.total:last?"最近执行 · "+templateText(last.template):"还没有巡视记录",
       active?time(active.created):last?time(last.created)+" · "+last.done+" 台已完成":"可按分组或筛选结果一次巡视多台设备"),
@@ -66,13 +75,9 @@ function patrolButtons(bar){
   if(view==="templates"&&canTemplate())bar.append(button("新建模板",()=>patrolTemplate(),"primary","plus"));
   if(view==="reports"){
     if(canRun)bar.append(button("立即巡视",()=>patrolForm(devices.filter(runnable)),"primary","patrol"));
-    const tail=olderPatrols.at(-1)||p.runs.at(-1);
-    if(tail&&p.runs.length===51)bar.append(button("更早记录",async()=>{
-      const session=csrf,more=await api("/patrols?before="+tail.stamp);
-      if(session!==csrf||view!=="reports")return;
-      olderPatrols.push(...more.runs);draw();
-      if(!more.runs.length)show("已经是最早记录。");
-    },""));
+    const hint=node("span");hint.id="reportHint";hint.setAttribute("role","status");
+    const earlier=button("更早记录",()=>fetchReports(true),"");earlier.id="earlierReports";bar.append(hint,earlier);
+    queueReportSearch();
   }
   if(view==="findings"){
     guide.append(pair("未结事项 "+patrolOpen().length,"同一部署、模板版本和检查项重复出现时合并。结单前须复查。"),
@@ -87,7 +92,22 @@ function patrolChoices(tools){
   tools.append(button("选中筛选结果",()=>{for(const d of patrolScope().filter(runnable))patrolChosen.add(d.device_id);draw();}),
     button("清空选择",()=>{patrolChosen.clear();draw();}),count);
 }
-function selectionCount(){if($("patrolCount"))$("patrolCount").textContent="已选 "+patrolChosen.size+" 台";}
+function selectionCount(){
+  const scope=patrolScope().filter(runnable),inside=scope.filter(d=>patrolChosen.has(d.device_id)).length;
+  const dock=$("selectionDock"),outside=patrolChosen.size-inside;
+  const count="已选 "+patrolChosen.size+" 台"+(outside?" · 筛选外 "+outside+" 台":"");
+  if($("patrolCount"))$("patrolCount").textContent=count;
+  if($("runFilter")){
+    $("runFilter").textContent="巡视筛选结果（"+scope.length+"）";
+    $("runFilter").disabled=!scope.length;
+  }
+  dock.hidden=!patrolChosen.size;
+  if(dock.hidden){dock.replaceChildren();return;}
+  const list=[...patrolChosen].map(device).filter(runnable);
+  dock.replaceChildren(node("strong","",count),button("清空",()=>{patrolChosen.clear();draw();},""),
+    button("巡视已选（"+list.length+"）",()=>patrolForm(list,false,null,outside),"primary"));
+}
+function devicePatrol(d){return button("日常巡视",()=>patrolForm([d]));}
 function patrolRows(add,matches){
   const p=patrolData();
   if(view==="patrol"){
@@ -99,7 +119,7 @@ function patrolRows(add,matches){
       check.onchange=()=>{if(check.checked)patrolChosen.add(d.device_id);else patrolChosen.delete(d.device_id);selectionCount();};
       cell.append(check,pair(d.name,d.asset_code));
       add(cell,groupName(d.group_id),badge(d.link),patrolState(item?.status),
-        pair(item?.template||"—",item&&time(item.checked)),row(runnable(d)&&button("巡视",()=>patrolForm([d])),item&&reportBtn(item.run_id),button("详情",()=>detail(d))));
+        pair(item?.template||"—",item&&time(item.checked)),row(runnable(d)&&button("仅巡此台",()=>patrolForm([d])),item&&reportBtn(item.run_id),button("详情",()=>detail(d))));
     }
     return ["设备 / 资产编号","分组","当前连接","最近巡视","模板 / 检查时间","操作"];
   }
@@ -130,12 +150,15 @@ function patrolRows(add,matches){
   }
   if(view==="reports"){
     const shown=new Set();
-    for(const r of [...p.runs,...olderPatrols]){
-      if(shown.has(r.id)||!matches(r.id,r.plan_id,r.template.name,r.owner,patrolSources[r.source]))continue;
+    if($("reportHint"))$("reportHint").textContent=reportBusy?"正在查找全部授权记录…":reportFailed?"查询未完成，刷新后重试":"";
+    const source=query.trim()?(searchedRuns||[]):p.runs;
+    if($("earlierReports"))$("earlierReports").hidden=reportBusy||reportEnd||source.length<51;
+    for(const r of [...source,...olderPatrols]){
+      if(shown.has(r.id))continue;
       shown.add(r.id);
       const progress=node("progress","patrolMeter");progress.max=r.total;progress.value=r.done;
       const n=pair(r.done+" / "+r.total,"");n.append(progress);
-      add(pair(r.template.name,r.id.slice(0,10)+" · "+patrolSources[r.source]),pair(time(r.created),r.owner),n,
+      add(pair(r.template.name,r.id.slice(0,10)+" · "+patrolSources[r.source]+" · "+r.assets.join("、")+(r.total>3?" 等 "+r.total+" 台":"")),pair(time(r.created),r.owner),n,
         r.normal+" 正常 · "+(r.done-r.normal)+" 需关注",badge(!r.finished?"pending":r.errors?"failed":"active",!r.finished?"执行中":r.errors?"部分失败":"已完成"),
         row(reportBtn(r.id,r.finished?"查看报告":"查看进度"),r.finished&&button("导出 CSV",()=>patrolCsv(r.id))));
     }
@@ -143,10 +166,10 @@ function patrolRows(add,matches){
   }
   for(const i of p.issues){
     const d=device(i.device_id);
-    if((status==="open"&&i.closed)||(status.startsWith("run:")&&i.last_run!==status.slice(4))||!matches(i.id,i.name,d?.name,d?.asset_code,i.kind,patrolChecks[i.kind],i.owner,i.incident,i.alert_id))continue;
+    if((status==="open"&&i.closed)||(status.startsWith("linked:")&&!status.slice(7).split(",").includes(i.id))||!matches(i.id,i.name,d?.name,d?.asset_code,i.kind,patrolChecks[i.kind],i.owner,i.incident,i.alert_id))continue;
     add(pair(d?.name||i.device_id,d?.asset_code),pair(patrolChecks[i.kind],i.check.detail),pair(i.name,"v"+i.revision),
         pair(time(i.updated),i.owner||"未接手"),badge(i.closed?"active":"pending",findingState(i)),
-        row(button(i.closed?"详情":"跟踪",()=>findingSheet(i)),reportBtn(i.last_run,"原始报告")));
+        row(button(i.closed||!runnable(d)?"详情":"跟踪",()=>findingSheet(i)),reportBtn(i.first_run,"首次报告"),i.first_run!==i.last_run&&reportBtn(i.last_run,"最近异常报告")));
   }
   return ["设备","异常项 / 证据","模板","更新时间 / 负责人","状态","操作"];
 }
@@ -178,8 +201,11 @@ function patrolPick(choices,selected,update){
 function patrolTemplateInfo(t){
   const r=t.rules;
   return facts([["模板",templateText(t)],["检查项",r.checks.map(k=>patrolChecks[k]).join("、")],
-    ["心跳时限",r.heartbeat+" 秒"],["资源阈值","CPU "+r.cpu+"% · 内存 "+r.memory+"% · 连续 "+r.windows+" 个窗口"],
-    ["探针",r.service||"全部已配置探针"],["Agent 版本",r.version||"仅检查采集状态"],["阈值等级",patrolNames[r.severity]]]);
+    r.checks.includes("heartbeat")&&["心跳时限",r.heartbeat+" 秒"],
+    r.checks.includes("cpu")&&["CPU",r.cpu+"% · 连续 "+r.windows+" 个窗口"],
+    r.checks.includes("memory")&&["内存",r.memory+"% · 连续 "+r.windows+" 个窗口"],
+    r.checks.includes("services")&&["探针",r.service||"全部已配置探针"],
+    r.checks.includes("agent")&&["Agent 版本",r.version||"仅检查采集状态"],["阈值等级",patrolNames[r.severity]]].filter(Boolean));
 }
 function patrolTemplate(t){
   const r=(t||patrolData().templates.find(x=>x.id==="daily")).rules,update=t&&!t.builtin;
@@ -187,10 +213,17 @@ function patrolTemplate(t){
   const number=(title,key,max)=>{
     const f=field(title,key,r[key],null,"number");f.lastChild.min="1";f.lastChild.max=max;return f;
   };
+  function syncChecks(){
+    for(const key of ["heartbeat","windows","cpu","memory","service","version"]){
+      const el=$("fields").querySelector('[name="'+key+'"]');
+      const visible=key==="windows"?checks.has("cpu")||checks.has("memory"):checks.has(({service:"services",version:"agent"})[key]||key);
+      el.disabled=el.parentElement.hidden=!visible;
+    }
+  }
   sheet(update?"编辑巡视模板":"新建巡视模板",[
     !patrolAdmin()&&node("small","guide","当前授权只能保存个人模板，执行时仍受设备权限限制。"),
     field("模板名称","name",update?t.name:""),node("strong","","选择检查项"),
-    patrolPick(Object.entries(patrolChecks),checks),
+    patrolPick(Object.entries(patrolChecks),checks,syncChecks),
     patrolGroup(number("心跳时限（秒）","heartbeat",90),number("连续资源窗口","windows",5),
       number("CPU 阈值（%）","cpu",100),number("内存阈值（%）","memory",100),
       patrolInput("指定探针，留空检查全部","service",r.service),patrolInput("指定 Agent 版本，可选","version",r.version)),
@@ -198,22 +231,25 @@ function patrolTemplate(t){
     node("p","guide","只计算所选检查项。达到或超过阈值会生成跟踪记录，数据不足时标记待核实。")
   ],[["保存模板",async (f,key)=>{
     if(!checks.size)throw Error("请至少选择一个检查项。");
-    const {name,...rules}=f;
+    const {name,...chosen}=f,rules={...r,...chosen};
     for(const k of ["heartbeat","windows","cpu","memory"])rules[k]=Number(rules[k]);
     await patrolSubmit({action:"template",name,rules:{...rules,checks:[...checks]},...(update?{id:t.id,version:t.version}:{})},key);
     return "巡视模板已保存。";
   }]]);
+  syncChecks();
 }
-function patrolForm(list,plan=false,t=null){
+function patrolForm(list,plan=false,t=null,outside=0){
   if(!list.length)throw Error("当前范围没有可巡视设备，请调整筛选条件或核对权限。");
   const selected=new Set(list.map(d=>d.device_id));
   const info=node("strong"),choices=patrolData().templates;
   const choice=field("巡视模板","template",t?.id||"daily",choices.map(x=>[x.id,templateText(x)]));
   const summary=node("small");
   const pick=()=>choices.find(x=>x.id===choice.lastChild.value);
-  choice.lastChild.onchange=()=>{summary.textContent=pick().rules.checks.map(k=>patrolChecks[k]).join(" · ");};choice.lastChild.onchange();
+  choice.lastChild.onchange=()=>{const r=pick().rules;
+    summary.textContent=r.checks.map(k=>patrolChecks[k]).join(" · ")+(r.checks.includes("heartbeat")?" · 心跳时限 "+r.heartbeat+" 秒":"")+(r.checks.includes("heartbeat")&&r.heartbeat<30?"。若设备每 30 秒上报一次，这个时限会产生额外提醒。":"");};choice.lastChild.onchange();
   const update=()=>{info.textContent="已选 "+selected.size+" / "+list.length+" 台";};
-  const box=patrolPick(list.map(d=>[d.device_id,d.asset_code+" · "+d.name]),selected,update);
+  const inView=new Set(outside?patrolScope().map(d=>d.device_id):[]);
+  const box=patrolPick(list.map(d=>[d.device_id,d.asset_code+" · "+d.name+(outside&&!inView.has(d.device_id)?"（筛选外）":"")]),selected,update);
   const toggle=state=>{for(const el of box.querySelectorAll("input")){el.checked=state;el.onchange();}};
   update();
   const mode=field("执行频率","mode","daily",[["daily","按北京时间每天执行"],["every","按固定间隔"]]);
@@ -226,6 +262,8 @@ function patrolForm(list,plan=false,t=null){
   };
   mode.lastChild.onchange();
   sheet(plan?"新建巡视计划":"立即巡视",[
+    outside&&node("p","gapAlert","先前已选范围包含 "+outside+" 台筛选外设备，请核对清单。"),
+    outside&&button("改用当前筛选结果",()=>patrolForm(patrolScope().filter(runnable))),
     plan&&field("计划名称","name"),choice,summary,
     plan&&mode,plan&&times,plan&&minutes,
     row(info,button("全选",()=>toggle(true)),button("清空",()=>toggle(false))),box,
@@ -264,30 +302,38 @@ function findingSheet(i){
   const d=device(i.device_id),c=stage.cases.find(c=>c.id===i.incident),a=alerts.find(a=>a.alert_id===i.alert_id);
   const old=d.state==="retired"||(d.deployment_id||"")!==i.deployment;
   const operator=can("operator",d)||can("patrol_operator",d),active=!i.closed&&!old;
-  const act=mode=>button(findingActions[mode],()=>sheet(findingActions[mode],[
-    pair(d.asset_code,patrolChecks[i.kind]+" · "+i.check.detail),
-    field("处理说明","note",mode==="recheck"?"核对最新数据":"")
-  ],[["确认"+findingActions[mode],async({note},key)=>{
-    const r=await patrolSubmit({action:"finding",id:i.id,version:i.version,mode,note},key);
-    return ()=>mode==="recheck"?patrolReport(r.id,i.id):findingSheet(patrolData().issues.find(x=>x.id===i.id));
-  }]]),"primary");
+  const act=mode=>button(findingActions[mode],()=>editFinding(i,mode),mode==="claim"||mode==="close"||mode==="recheck"&&!canFinish(i,d)?"primary":"");
+  const currentOwner=i.owner===me.user_id&&operator||patrolManager(d);
+  const owned=active&&i.owner&&!i.incident&&currentOwner;
+  const ready=active&&canFinish(i,d);
+  const hint=!active?"":!runnable(d)?"当前仅可查看。后续由 "+(i.owner||c?.owner||"值班员")+" 处理。":
+     i.incident&&i.incident_state!=="closed"?"请先完成关联故障工单，再复查。":
+     ready?"":i.verified_run&&!i.owner&&!i.incident?"复查已正常。请先接手建单。":
+     i.verified_run?"请通知负责人核对并确认恢复。":issueHint(i,d);
   sheet(i.owner?"巡视工单":"异常跟踪",[
     facts([["设备",d.asset_code],["检查项",i.name+" · "+patrolChecks[i.kind]],["最近异常",i.check.detail],["状态",findingState(i)],
      ["首次发现",time(i.opened)],["跟踪编号",i.id],["负责人",i.owner||c?.owner||"未接手"]]),
-    row(reportBtn(i.first_run,"首次报告"),reportBtn(i.last_run,"最近异常报告"),i.verified_run&&reportBtn(i.verified_run,"恢复证据"),
+    i.verified_at&&pair("最近复查 · "+time(i.verified_at),i.evidence?.detail),
+    ready&&evidenceClock(i),
+    row(button("设备详情",()=>detail(d)),monitorLink(d),issueLink(i),!old&&remoteShortcut(d)),
+    row(reportBtn(i.first_run,"首次报告"),i.first_run!==i.last_run&&reportBtn(i.last_run,"最近异常报告"),i.verified_run&&reportBtn(i.verified_run,"恢复证据"),
       a&&button("查看告警",()=>timeline(a)),c&&button("故障工单",()=>caseDetail(c))),
-    ...i.events.map(e=>patrolLine(pair(findingActions[e.mode]+" · "+e.actor,e.note),node("small","",time(e.at)))),
-    active&&node("p","guide",i.incident&&i.incident_state!=="closed"?"先完成关联故障工单，再复查。":"复查使用原模板和部署，需有新的正常数据。请在复查后 90 秒内确认恢复。"),
+    ...i.events.map(e=>patrolLine(pair(findingActions[e.mode]+" · "+e.actor+(e.recipient?" → "+e.recipient:""),e.note),node("small","",time(e.at)))),
+    hint&&node("p","guide",hint),
     old&&!i.closed&&node("p","guide","原部署已结束，不能用新部署证明原异常已恢复。监控管理员可说明原因并归档，关联工单须先结单。"),
     sheetActions(old&&!i.closed&&patrolManager(d)&&act("retire"),active&&can("operator",d)&&a&&!i.alert_recovered&&!i.incident&&button("接手告警建单",()=>ack(a),"primary"),
       active&&operator&&!i.owner&&!i.incident&&(!i.alert_id||i.alert_recovered)&&act("claim"),
-      active&&runnable(d)&&act("recheck"),
-      active&&operator&&i.verified_run&&(!i.incident||i.incident_state==="closed")&&(!i.owner||i.owner===me.user_id||patrolManager(d))&&act("close"))
+      owned&&act("note"),owned&&act("transfer"),active&&runnable(d)&&act("recheck"),
+      ready&&act("close"))
   ],[],"findings");
 }
 
 function reportChecks(x){
   if(x.status==="failed")return messages[x.result.error]||"执行失败，请检查部署和权限";
+  const checks=Object.values(x.result?.checks||{});
+  if(checks.length&&checks.every(c=>c.state==="unknown")){
+    return (x.deployment?"缺少完整上报，请检查连接和采样。":"尚无当前部署，请先核对接入状态。")+"共 "+checks.length+" 项待核实。";
+  }
   return Object.entries(x.result?.checks||{}).map(([k,c])=>patrolChecks[k]+" · "+patrolNames[c.state]+"　"+c.detail).join("\n");
 }
 async function patrolReport(id,issue=null,previous=null){
@@ -306,26 +352,26 @@ async function patrolReport(id,issue=null,previous=null){
     const next=await patrolSubmit({action:"repeat",id,mode},key);
     return ()=>patrolReport(next.id);
   }]]));
-  const follow=async()=>{
-    $("sheet").close();await refresh();if(!me||unavailable)return;
-    change("findings");
-    const matches=patrolData().issues.filter(f=>issue?f.id===issue:f.last_run===id&&!f.closed);
-    if(matches.length===1)findingSheet(matches[0]);else if(matches.length>1){status="run:"+id;page=0;render();}
-  };
+  const follow=()=>followReport(id,issue);
+  const finding=issue&&patrolData().issues.find(x=>x.id===issue);
+  const canClose=finding&&!finding.closed&&canFinish(finding,device(finding.device_id))&&finding.verified_run===id;
+  const rank={abnormal:0,warning:1,failed:2,unknown:3,queued:4,normal:5};
+  r.items.sort((a,b)=>rank[a.status]-rank[b.status]);
   const list=node("div");
   let limit=20;
   function more(){
     list.replaceChildren();
     for(const x of r.items.slice(0,limit)){
       const details=node("details","patrolDetail"),label=node("summary"),body=node("div");
-      label.append(patrolLine(pair(x.asset,time(x.checked)),patrolState(x.status)));
+      details.dataset.status=x.status;label.append(patrolLine(pair(x.asset,time(x.checked)),patrolState(x.status)));
       const f=reportChecks(x);
       body.append(node("p","guide",f||"等待执行"),node("small","","部署 "+(x.deployment||"未知")+" · 快照 "+(x.result?.snapshot||"—")));
       for(const ref of x.result?.alerts||[]){
         const alarm=alerts.find(a=>a.alert_id===ref.id);
         if(alarm)body.append(button("关联告警 · "+(labels[ref.rule]||ref.rule),()=>timeline(alarm)));
       }
-      details.append(label,body);details.open=r.items.length<=3;list.append(details);
+      if(x.status!=="normal")body.append(button("设备详情",()=>detail(device(x.device_id))));
+      details.append(label,body);details.open=r.items.length<=3&&(x.status!=="normal"||r.items.every(o=>o.status==="normal"));list.append(details);
     }
     if(limit<r.items.length)list.append(button("显示更多设备",()=>{limit+=40;more();}));
   }
@@ -333,12 +379,14 @@ async function patrolReport(id,issue=null,previous=null){
   sheet(r.finished?"巡视报告":"巡视进度",[
     pair(templateText(r.template)+" · "+done+" / "+r.items.length,summary),meter,
     facts([["任务编号",r.id],["来源",patrolSources[r.source]+" · "+r.owner],["开始",time(r.created)],["完成",time(r.finished)]]),
+    canClose&&node("p","guide","复查通过，工单尚未关闭。请核对恢复证据。"),
     list,button("检查项及阈值",()=>sheet("执行时模板",[patrolTemplateInfo(r.template),sheetActions(reportBtn(id,"返回报告"))])),
     r.finished&&sheetActions(button("导出 CSV",()=>patrolCsv(id),""),
       canRepeat&&repeat("all","再次巡视"),
       r.items.some(x=>x.status==="failed")&&r.items.filter(x=>x.status==="failed").every(x=>runnable(device(x.device_id)))&&repeat("failed","重试失败项"),
       canRepeat&&r.items.some(x=>["warning","unknown","abnormal"].includes(x.status))&&repeat("issues","复查异常设备"),
-      button(issue?"返回异常":"异常跟踪",follow,"primary"))
+      button(issue?"返回工单":"本次关联事项",follow,canClose?"":"primary"),
+      canClose&&button("核对并结单",()=>editFinding(finding,"close"),"primary"))
   ],[],"reports");
   if(!r.finished){
     const body=$("sheetBody");
@@ -363,7 +411,10 @@ async function patrolCsv(id){
     for(const [k,c] of entries)rows.push([id,patrolSources[r.source],r.owner,r.template.name,r.template.version,x.device_id,x.asset,x.deployment,
       x.checked,patrolNames[x.status],patrolChecks[k],patrolNames[c.state],c.detail,c.at,c.alert,JSON.stringify(r.template.rules)]);
   }
+  downloadPatrol("patrol-"+r.created.slice(0,10)+"-"+r.template.name.replace(/[^a-zA-Z0-9一-龥_-]/g,"_")+"-"+id,rows);
+}
+function downloadPatrol(name,rows){
   const a=node("a");
   a.href=URL.createObjectURL(new Blob(["\uFEFF"+rows.map(r=>r.map(patrolCell).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"}));
-  a.download="patrol-"+id+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  a.download=name+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }

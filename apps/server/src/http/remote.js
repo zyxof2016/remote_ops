@@ -84,7 +84,7 @@ function remoteDesk(d) {
       "guide",
       "新建计划可预约维护、限定诊断范围和交付文档。快捷诊断会话从提交起 15 分钟内有效。服务恢复仍需独立审批。",
     ),
-    row(guideLink(d), remoteReady(d) && !current && button("新建计划", () => requestPlan(d))),
+    row(runnable(d)&&devicePatrol(d),guideLink(d), remoteReady(d) && !current && button("新建计划", () => requestPlan(d))),
     !inspectOnly(d) && operationEntries(d,current),
     node("strong", "sectionLabel", "审批授权与会话记录"),
   ];

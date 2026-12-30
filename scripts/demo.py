@@ -481,7 +481,10 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
                 """INSERT INTO ops.devices(org_id,device_id,group_id,owner_id,asset_code,name,target,state)
                  VALUES('org_01','patrol_empty','north','admin','pump-02','北区备用网关','linux_x86_64','enabled')""")
             if os.getenv("OPS_TEST_PATROL_API"):
-                from test_patrol import exercise
+                if os.getenv("OPS_TEST_PATROL_API") == "duty":
+                    from test_duty import exercise
+                else:
+                    from test_patrol import exercise
                 exercise(manager, dev)
                 return
         show_console(agent)

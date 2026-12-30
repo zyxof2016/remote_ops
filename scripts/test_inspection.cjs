@@ -34,9 +34,9 @@ module.exports = async ({login, url, button, click, item, title, close, accounts
   }
   await click(p,"新建计划","tbody");
   await title(p,"新建维护计划");
-  await click(p,"巡检向导");
+  await click(p,"受控巡检（需审批）");
   await p.goto(url+"#devices");
-  await click(p,"巡检向导","tbody");
+  await click(p,"远程运维","tbody");await title(p,"远程运维");await click(p,"受控巡检（需审批）");
   assert(p.url().includes("#inspect/"));
   await p.reload();
   await button(p,"申请巡检资格",focus).waitFor();
