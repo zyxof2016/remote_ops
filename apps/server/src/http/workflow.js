@@ -67,8 +67,8 @@ function deskTiles() {
     ],
     [
       "我的工单",
-      stage.cases.filter(mine).length,
-      "待验证 " + stage.cases.filter((c) => mine(c) && c.state === "verifying").length,
+      [...stage.cases,...patrolTicketSummary()].filter(mine).length,
+      "待验证 " + [...stage.cases,...patrolTicketSummary()].filter((c) => mine(c) && c.state === "verifying").length,
       "incidents",
       "",
       "incidents",
@@ -95,7 +95,8 @@ function deskTiles() {
   ];
 }
 function jobs() {
-  const items = [];
+  const items = stage.patrol.issues.filter(i=>!i.closed && (!i.owner || i.owner===me.user_id)).map(i=>
+    ["巡视异常",patrolChecks[i.kind]+" · "+i.name,device(i.device_id)?.asset_code,i.updated,findingState(i),"跟踪",()=>findingSheet(i)]);
   for (const a of alerts.filter(notTaken)) {
     const d = device(a.device_id),
       ok = d && can("operator", d);
@@ -204,6 +205,7 @@ function workflowRows(add, matches) {
     return ["类型", "事项 / 关联对象", "状态", "发生或截止时间", "下一步"];
   }
   if (view === "incidents") {
+    patrolTickets(add,matches);
     for (const c of stage.cases) {
       const d = device(c.device_id);
       if (!fits(c) || !matches(c.id, c.device_id, c.alert_id, c.owner, d?.name, caseTitle(c), caseState(c)))

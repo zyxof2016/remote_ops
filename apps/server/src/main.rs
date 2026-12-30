@@ -80,6 +80,7 @@ async fn main() -> Result<()> {
     release::start(db.clone())?;
     notify::start(db.clone())?;
     tokio::spawn(http::repair::watch(db.clone()));
+    tokio::spawn(http::patrol::watch(db.clone()));
     tokio::spawn(ingest::run(db, broker, worker));
     println!("ops-server listening on {address}");
     axum::serve(listener, api)

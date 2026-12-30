@@ -261,7 +261,7 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
         for user, role in [("admin", "release_manager"), ("admin", "auditor"), ("backup", "operator"), ("lead", "operator")]:
             run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID=user, OPS_ROLE=role))
         run(SERVER, "route", env=dict(env, OPS_USER_ID="observer"))
-    if preview and os.getenv("OPS_TEST_MFA") == "guide":
+    if preview and os.getenv("OPS_TEST_MFA") in ("guide","patrol"):
         # Include both roles to exercise the competing maintenance entry point.
         run(SERVER, "bootstrap", env=dict(env, OPS_USER_ID="admin", OPS_ROLE="operator"))
     passwords = {user:secrets.token_urlsafe(20) for user in ["admin","review","duty","observer"]}
@@ -476,6 +476,14 @@ def demo(root, stack, keep, contracts, quick, systemd, management_only, stage4, 
         wait_for(lambda: api(path)["link"] == "online", 65)
         run(sys.executable, "-B", ROOT / "scripts/ops.py", "status", "--port", str(http_port), "--metrics",
             env=dict(os.environ, OPS_METRICS_TOKEN=serve_env["OPS_METRICS_TOKEN"]))
+        if os.getenv("OPS_TEST_MFA") == "patrol":
+            run("psql", "-Xq", "-h", root, "-U", "ops", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
+                """INSERT INTO ops.devices(org_id,device_id,group_id,owner_id,asset_code,name,target,state)
+                 VALUES('org_01','patrol_empty','north','admin','pump-02','北区备用网关','linux_x86_64','enabled')""")
+            if os.getenv("OPS_TEST_PATROL_API"):
+                from test_patrol import exercise
+                exercise(manager, dev)
+                return
         show_console(agent)
         raise RuntimeError("演示服务或采集器意外停止，请检查上方日志。")
     if stage4 and os.getenv("OPS_TEST_REMEDIATION"):
@@ -714,7 +722,7 @@ if __name__ == "__main__":
                 raise SystemExit("Missing executable in PATH: " + name)
     # Never inherit production auth, release, or data retention settings in a disposable fixture.
     for key in list(os.environ):
-        if key.startswith("OPS_") and key not in {"OPS_TMPDIR","OPS_TEST_MFA","OPS_TEST_HOST_PUBLIC","OPS_TEST_TELEPORT","OPS_TEST_TERMINAL_ROOT","OPS_TEST_WORKBENCH_KEY","OPS_TEST_REMEDIATION","OPS_TEST_AUTO","OPS_TEST_VERSION","OPS_TEST_USER_SYSTEMD","OPS_TEST_WORKFLOW", "OPS_TEST_PREVIOUS_AGENT", "OPS_TEST_CLIENTS", "OPS_TEST_REQUESTS", "OPS_TEST_DEVICES", "OPS_TEST_SOAK_SECS", "OPS_TEST_TARGETS", "OPS_TEST_PROXY"}:
+        if key.startswith("OPS_") and key not in {"OPS_TMPDIR","OPS_TEST_MFA","OPS_TEST_PATROL_API","OPS_TEST_HOST_PUBLIC","OPS_TEST_TELEPORT","OPS_TEST_TERMINAL_ROOT","OPS_TEST_WORKBENCH_KEY","OPS_TEST_REMEDIATION","OPS_TEST_AUTO","OPS_TEST_VERSION","OPS_TEST_USER_SYSTEMD","OPS_TEST_WORKFLOW", "OPS_TEST_PREVIOUS_AGENT", "OPS_TEST_CLIENTS", "OPS_TEST_REQUESTS", "OPS_TEST_DEVICES", "OPS_TEST_SOAK_SECS", "OPS_TEST_TARGETS", "OPS_TEST_PROXY"}:
             del os.environ[key]
     with tempfile.TemporaryDirectory(prefix="ops-demo-", dir=temp_parent()) as tmp, contextlib.ExitStack() as stack:
         try:

@@ -27,7 +27,7 @@ async function loadStage(who) {
   const publish = who.grants.some((g) => g.role === "release_manager" && g.scope === "org");
   const catalog = publish || who.grants.some((g) => g.role === "approver" && g.scope === "org");
   const range = auditFilter || { from: iso(Date.now() - 86400000), to: iso(Date.now()) };
-  const [rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory] =
+  const [rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol] =
     await Promise.all([
       all("/alert-rules"),
       all("/duty-shifts"),
@@ -41,8 +41,9 @@ async function loadStage(who) {
       all("/incidents"),
       all("/remediation"),
       $("signInAction") ? api("/organizations") : null,
+      api("/patrols"),
     ]);
-  return { rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory };
+  return { rules, shifts, batches, configs, packages, audit, accounts, catalogInfo, flow, cases, repairs, directory, patrol };
 }
 function stageButtons(bar) {
   if (view === "rules" && orgRole("monitoring_admin"))

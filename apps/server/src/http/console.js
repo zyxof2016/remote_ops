@@ -938,6 +938,7 @@ async function refresh() {
       factor.available && who.grants.some(g=>g.role==="security_admin" && g.scope==="org") ? api("/inspection-access") : null,
     ]);
     if (seq !== generation) return;
+    if(me&&(me.policy_version!==who.policy_version||JSON.stringify(me.grants)!==JSON.stringify(who.grants)))clearPatrol();
     me = who;
     personalFactor=factor;
     $("myFactor").hidden=!factor.available;
@@ -986,7 +987,7 @@ async function refresh() {
       );
     }
   } finally {
-    if (seq === generation && me) timer = setTimeout(auto, unavailable ? 10000 : 30000);
+    if (seq === generation && me) timer = setTimeout(auto, unavailable ? 10000 : stage.patrol?.runs.some(r=>!r.finished)&&patrolViews.includes(view) ? 4000 : 30000);
   }
 }
 function auto() {

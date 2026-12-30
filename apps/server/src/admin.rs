@@ -47,6 +47,9 @@ pub async fn run(command: &str, db: &PgPool) -> Result<()> {
             sqlx::raw_sql(include_str!("../../../deploy/console-organizations.sql"))
                 .execute(db)
                 .await?;
+            sqlx::raw_sql(include_str!("../../../deploy/console-patrol.sql"))
+                .execute(db)
+                .await?;
         }
         "summarize" | "retention" => {
             let day = std::env::var("OPS_UTC_DAY")

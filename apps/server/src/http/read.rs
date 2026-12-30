@@ -100,7 +100,7 @@ pub(super) async fn groups(
     .await?;
     Ok(p.result(rows))
 }
-const DEV:&str="SELECT jsonb_strip_nulls(jsonb_build_object('device_id',d.device_id,
+pub(super) const DEV:&str="SELECT jsonb_strip_nulls(jsonb_build_object('device_id',d.device_id,
     'group_id',d.group_id,'owner_id',d.owner_id,'name',d.name,'asset_code',d.asset_code,
     'site',d.site,'tags',d.tags,'target',d.target,'state',d.state,'version',d.version)) AS device,
     l.identity_epoch::bigint,l.connect_seq::bigint,l.connection_id::text,l.closed,l.presence_seq::bigint,
@@ -110,7 +110,7 @@ const DEV:&str="SELECT jsonb_strip_nulls(jsonb_build_object('device_id',d.device
     LEFT JOIN ops.device_credentials c ON (l.org_id,l.device_id,l.identity_epoch)=(c.org_id,c.device_id,c.identity_epoch)
     LEFT JOIN ops.deployments p ON p.device_id=d.device_id AND p.org_id=d.org_id AND p.ended_at IS NULL
     WHERE d.org_id=$1";
-fn view(row: PgRow) -> Api<Value> {
+pub(super) fn view(row: PgRow) -> Api<Value> {
     let mut v: Value = row.try_get("device")?;
     let now = Utc::now();
     v["link"] = json!("unknown");

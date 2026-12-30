@@ -55,6 +55,11 @@ const titles = {
   remote: "远程运维",
   devices: "设备台账",
   groups: "设备分组",
+  patrol: "巡视工作台",
+  plans: "巡视计划",
+  templates: "巡视模板",
+  reports: "巡视记录",
+  findings: "异常跟踪",
   probes: "服务健康",
   rules: "告警规则",
   alerts: "告警记录",
@@ -75,6 +80,8 @@ const titles = {
 };
 const roles = {
   viewer: "查看人员",
+  patrol_operator: "巡视执行员",
+  patrol_manager: "巡视管理员",
   operator: "值班运维",
   monitoring_admin: "监控管理员",
   device_admin: "设备管理员",
@@ -260,6 +267,7 @@ const show = (msg = "", error = false) => {
   $("notice").className = error ? "error" : "";
 };
 function clearSession() {
+  clearPatrol();
   resetLogin();
   personalFactor=null;
   stopStation(false);workRooms=null;accessData=null;focusAsset="";$("opsSummary").replaceChildren();
@@ -430,10 +438,10 @@ function badge(key, title) {
 function stats() {
   const root = $("stats");
   root.replaceChildren();
-  root.hidden = !["desk", "devices", "releases"].includes(view);
+  root.hidden = !["desk", "devices", "releases", "patrol"].includes(view);
   if (root.hidden) return;
   const count = (k) => stage.batches.filter((b) => b.state === k).length;
-  const tiles =
+  const tiles = view==="patrol" ? patrolTiles() :
     view === "desk"
       ? deskTiles()
       : view === "devices"
@@ -522,7 +530,7 @@ function shortcuts() {
     alerts,
     approvals: approvals.filter(inApprovalSource),
     releases: stage.batches,
-    incidents: stage.cases,
+    incidents: [...stage.cases,...patrolTicketSummary()],
     inbox: stage.flow.inbox,
     tasks: taskRows(),
   }[view];
@@ -550,7 +558,7 @@ function markFilters() {
     .querySelectorAll("button")
     .forEach((b, i) => {
       const id =
-        view === "devices" ? ["", "attention", null, null][i] : ["", "running", "paused", "completed"][i];
+        view === "patrol" ? ["","normal","problem","waiting"] : view === "devices" ? ["", "attention", null, null][i] : ["", "running", "paused", "completed"][i];
       b.setAttribute("aria-pressed", String(!!id && status === id && !group && !query));
     });
 }
@@ -601,6 +609,7 @@ function render() {
     section =
       {
         devices: "设备中心",
+        patrol: "设备巡视",
         probes: "监控中心",
         alerts: "告警中心",
         incidents: "运维中心",
@@ -613,9 +622,10 @@ function render() {
     section = "";
     const b = button(label, () => change(key), "", key);
     const number = {
+      findings: stage.patrol.issues.filter(i=>!i.closed).length,
       inbox: stage.flow.inbox.filter(inboxUnread).length,
       alerts: alerts.filter(notTaken).length,
-      incidents: stage.cases.filter(mine).length,
+      incidents: [...stage.cases,...patrolTicketSummary()].filter(mine).length,
       approvals: approvals.filter((a) => toExecute(a) || ownReview(a)).length,
     }[key];
     if (number) b.append(node("span", "navCount", number));
@@ -631,6 +641,11 @@ function render() {
     desk: "按当前账号的权限汇总告警、工单、审批和变更任务",
     remote: "选择设备，按步骤完成只读巡检。维护和故障处置单独申请。",
     inbox: "最近 200 条站内通知，未读优先。阅读消息不会接手告警",
+    patrol: "选取设备，按模板检查已上报的数据。不会对设备下发操作。",
+    plans: "按北京时间或固定间隔执行，保留创建时的设备清单与模板版本",
+    templates: "设置检查项和阈值。调整模板只影响后续新任务。",
+    reports: "按执行时的设备、部署和模板查看原始结果与导出报告",
+    findings: "复查异常，跟踪未结事项及最近 30 天的结单",
     probes: "查看 Agent 实际上报的服务健康和本机探针计划",
     routes: "按设备组选择站内接收人，查看值班与外部路由",
     incidents: "接手告警，申请处置并核实恢复证据",
@@ -671,6 +686,7 @@ function render() {
   adminButtons(actions);
   stageButtons(actions);
   organizationButtons(actions);
+  patrolButtons(actions);
   if (view === "desk") {
     actions.append(button("设备台账", () => change("devices"), "", "devices"));
     if (groupChoices().length) actions.append(button("登记设备", register, "primary", "plus"));
@@ -715,7 +731,7 @@ function render() {
       page = 0;
       render();
     }, "step active"));
-  if (view === "devices") {
+  if (view === "devices" || view==="patrol") {
     tools.append(
       filter(
         "全部分组",
@@ -723,7 +739,7 @@ function render() {
         (v) => (group = v),
         group,
       ),
-      filter("全部状态", filters.devices, (v) => (status = v), status),
+      filter("全部状态", view==="patrol"?patrolFilters:filters.devices, (v) => (status = v), status),
     );
     tools.lastChild.id = "stateFilter";
   }
@@ -743,6 +759,7 @@ function render() {
   );
   stamp.id = "stamp";
   tools.append(reset, stamp);
+  patrolChoices(tools);
   shortcuts();
   draw();
 }
@@ -752,7 +769,8 @@ function draw() {
   let columns = [];
   const add = (...cells) => rows.push(cells);
   const matches = (...fields) => fields.join(" ").toLowerCase().includes(query.trim().toLowerCase());
-  if (["desk", "inbox", "incidents", "tasks", "probes", "routes", "repairs"].includes(view))
+  if (patrolViews.includes(view)) columns=patrolRows(add,matches);
+  else if (["desk", "inbox", "incidents", "tasks", "probes", "routes", "repairs"].includes(view))
     columns = workflowRows(add, matches);
   else if (view === "organizations") columns = organizationRows(add, matches);
   else if (["users", "versions", "installers"].includes(view)) columns = adminRows(add, matches);
@@ -810,6 +828,7 @@ function draw() {
         badge(d.health),
         row(
           !setup && monitorLink(d),
+          runnable(d) && button("巡视",()=>patrolForm([d])),
           remoteShortcut(d),
           (remoteAccess(d) || can("monitoring_admin",d)) && guideLink(d),
           button(setup ? "继续接入" : "详情", () => detail(d)),
@@ -825,7 +844,7 @@ function draw() {
         g.group_id,
         ds.length,
         ds.filter((d) => d.link === "online").length,
-        groupActions(g),
+        row(groupActions(g),ds.some(runnable)&&button("巡视分组",()=>patrolForm(ds.filter(runnable)))),
       );
     }
   } else if (view === "alerts") {

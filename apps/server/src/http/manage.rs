@@ -452,6 +452,8 @@ impl Binding {
                     "device_admin"
                         | "viewer"
                         | "monitoring_admin"
+                        | "patrol_operator"
+                        | "patrol_manager"
                         | "operator"
                         | "release_manager"
                         | "auditor"

@@ -10,6 +10,7 @@ mod manage;
 mod mfa;
 pub(crate) mod oidc;
 mod organizations;
+pub(crate) mod patrol;
 mod policy;
 mod read;
 mod register;
@@ -146,7 +147,8 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
     } else {
         match auth::authorize(&app, req.method().clone(), req.headers(), &trace).await {
             Ok(user) => {
-                let admin_path = (path.starts_with("/organizations")
+                let admin_path = ((path.starts_with("/organizations")
+                    || path.starts_with("/patrols"))
                     && req.method() == Method::POST)
                     .then(|| (user.org.clone(), user.user.clone(), path.to_owned()));
                 req.extensions_mut().insert(user);
@@ -155,8 +157,8 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
                     admin_path.filter(|_| response.status().is_client_error())
                 {
                     let result=sqlx::query("INSERT INTO ops.audit_log(org_id,audit_ref,actor_id,action,outcome,trace_id,details)
-                        VALUES($1,gen_random_uuid()::text,$2,'organization_denied','denied',$3,$4)")
-                        .bind(org).bind(actor).bind(&trace).bind(json!({"path":route,"status":response.status().as_u16()}))
+                        VALUES($1,gen_random_uuid()::text,$2,$5,'denied',$3,$4)")
+                        .bind(org).bind(actor).bind(&trace).bind(json!({"path":route,"status":response.status().as_u16()})).bind(if route.starts_with("/patrols"){"patrol_denied"}else{"organization_denied"})
                         .execute(&app.db).await;
                     if result.is_err() {
                         eprintln!("failed to audit organization denial {trace}");
@@ -284,6 +286,13 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
               && std::env::var_os("OPS_CONSOLE_ORIGIN").is_some()
               && scrape_token.is_some(), "enterprise mode requires an HTTPS origin, OIDC and a metrics token without OPS_SESSIONS");
     }
+    sqlx::query(
+        "SELECT t.rules,p.schedule,r.finished,i.checked,f.verified_run FROM ops.patrol_templates t,
+        ops.patrol_plans p,ops.patrol_runs r,ops.patrol_items i,ops.patrol_issues f LIMIT 0",
+    )
+    .execute(&db)
+    .await
+    .map_err(|_| anyhow::anyhow!("apply console-patrol.sql and check runtime grants"))?;
     let enrollment = enrollment::settings(&origin)?;
     let totp = mfa::Key::load()?;
     ensure!(
@@ -359,6 +368,9 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
         .route("/auth/session", get(auth::session))
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(me))
+        .route("/patrols", get(patrol::list).post(patrol::change))
+        .route("/patrols/{id}", get(patrol::report))
+        .route("/patrols/{id}/export", post(patrol::export))
         .route("/incidents", get(incidents::list))
         .route(
             "/remote-sessions/{id}/events",
@@ -510,6 +522,8 @@ pub async fn router(db: PgPool, worker: String, enterprise: bool) -> anyhow::Res
                         include_str!("signin.js"),
                         "\n",
                         include_str!("organizations.js"),
+                        "\n",
+                        include_str!("patrol.js"),
                         "\n",
                         include_str!("console.js")
                     ),

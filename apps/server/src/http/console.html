@@ -1004,6 +1004,18 @@
       .setupSteps .current{color:#1556af;font-weight:650}
       .setupHelp summary{cursor:pointer;color:#195795;font-size:13px}
       .setupHelp pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:0;margin:8px 0}
+      @media(max-width:650px){#results[data-view="patrol"] #tools select {flex:1 1 42%;min-width:115px}#results[data-view="patrol"] #stamp{flex:1 1 100%;text-align:left;margin:0}}
+      .patrolDetail summary {cursor:pointer;list-style:none}.patrolDetail summary strong:before{content:"▸ ";color:#087d6d}.patrolDetail[open] summary strong:before{content:"▾ "}.patrolDetail p {white-space:pre-line}.patrolDetail>div{background:#f7fafb;padding:8px 12px}
+      .patrolGrid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+      #sheetBody .patrolGrid label {min-width:0;display:flex;flex-direction:column;gap:5px}
+      #sheetBody .patrolPick label,.patrolCheck {display:flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer}
+      #sheetBody .patrolPick label {background:#f5f8fa;padding:10px 12px;border-radius:8px}
+      .patrolCheck input,#sheetBody .patrolPick input {width:16px;height:16px;min-height:16px;accent-color:#087e6d;flex-shrink:0}
+      .patrolPick {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:7px;max-height:245px;overflow:auto}
+      .patrolLine {display:flex;gap:12px;align-items:center;justify-content:space-between;padding:11px 2px;border-bottom:1px solid #e4ebef;flex-wrap:wrap}
+      .patrolLine small {display:block;overflow-wrap:anywhere;margin-top:4px;color:#526b80}
+      .patrolMeter {width:100%;height:8px;accent-color:#087d6d;display:block;margin-top:6px}
+      @media(max-width:600px){.patrolGrid{grid-template-columns:1fr}.patrolPick{grid-template-columns:1fr}}
     </style>
     <script src="/console.js" defer></script>
     <style>
